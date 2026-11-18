@@ -1,1 +1,25 @@
-{% extends 'base.html' %}{% block title %}Kota café directory{% endblock %}{% block content %}<section class="page-hero container"><span class="eyebrow">KOTA, RAJASTHAN · CAFÉ DIRECTORY</span><h1>Find your Kota spot.</h1><p>Explore active café listings. Details appear when they’re available.</p></section><div class="container explore-layout"><aside class="filter-panel"><h3>Find your fit</h3><form method="get"><label>Search by name</label><input class="form-control" name="q" value="{{request.args.get('q','')}}" placeholder="Café name"><label>Locality</label><input class="form-control" name="locality" value="{{request.args.get('locality','')}}" placeholder="e.g. Talwandi"><label>Cuisine</label><input class="form-control" name="cuisine" value="{{request.args.get('cuisine','')}}" placeholder="e.g. Indian"><label>Price range</label><input class="form-control" name="price_range" value="{{request.args.get('price_range','')}}" placeholder="As listed"><label>Vibe</label><input class="form-control" name="vibe" value="{{request.args.get('vibe','')}}" placeholder="Optional"><label>Maximum cost / person (₹)</label><input class="form-control" type="number" name="max_cost" value="{{request.args.get('max_cost','')}}"><label>Minimum rating</label><select class="form-select" name="rating"><option value="">Any / not supplied</option>{% for x in [3,4,4.5] %}<option value="{{x}}" {% if request.args.get('rating')==x|string %}selected{% endif %}>{{x}}+ stars</option>{% endfor %}</select><button class="btn btn-coffee w-100 mt-3">Show cafés</button><a class="reset-link" href="{{url_for('cafes')}}">Clear filters</a></form></aside><div class="results"><div class="results-head"><span>{{cafes|length}} active café listing{{'' if cafes|length==1 else 's'}}</span><a href="{{url_for('compare')}}"><i class="fa-solid fa-scale-balanced"></i> Compare</a></div><div class="cafe-grid">{% include '_cards.html' %}</div></div></div>{% endblock %}
+{% extends 'base.html' %}
+{% block title %}Café directory{% endblock %}
+{% block content %}
+<section class="page-hero container">
+  <span class="eyebrow">CAFÉ DIRECTORY</span>
+  <h1>Find your next spot.</h1>
+  <p>Search active café listings by city, category, budget, and vibe.</p>
+  {% if current_user and current_user.role == 'admin' %}<a class="btn btn-coffee mt-3" href="{{ url_for('admin_cafe_form') }}">Add Café</a>
+  {% elif current_user and current_user.role == 'owner' %}<a class="btn btn-coffee mt-3" href="{{ url_for('owner_new_cafe') }}">Add Café</a>{% endif %}
+</section>
+<div class="container explore-layout">
+  <aside class="filter-panel"><h3>Find your fit</h3>
+    <form method="get">
+      <label>Search café name</label><input class="form-control" name="q" value="{{ request.args.get('q','') }}" placeholder="Café name">
+      <label>City or locality</label><input class="form-control" name="city" value="{{ request.args.get('city',request.args.get('locality','')) }}" placeholder="Jaipur, Talwandi">
+      <label>Category</label><input class="form-control" name="category" value="{{ request.args.get('category',request.args.get('cuisine','')) }}" placeholder="Coffee shop, bakery">
+      <label>Price range</label><input class="form-control" name="price_range" value="{{ request.args.get('price_range','') }}" placeholder="Budget-friendly or ₹₹">
+      <label>Vibe</label><input class="form-control" name="vibe" value="{{ request.args.get('vibe','') }}" placeholder="Cozy, rooftop, study-friendly">
+      <label>Maximum average cost for two (₹)</label><input class="form-control" type="number" min="0" name="max_cost" value="{{ request.args.get('max_cost','') }}">
+      <button class="btn btn-coffee w-100 mt-3">Show cafés</button><a class="reset-link" href="{{ url_for('cafes') }}">Clear filters</a>
+    </form>
+  </aside>
+  <div class="results"><div class="results-head"><span>{{ cafes|length }} active café listing{{ '' if cafes|length == 1 else 's' }}</span><a href="{{ url_for('compare') }}"><i class="fa-solid fa-scale-balanced"></i> Compare</a></div><div class="cafe-grid">{% include '_cards.html' %}</div></div>
+</div>
+{% endblock %}

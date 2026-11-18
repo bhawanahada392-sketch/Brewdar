@@ -1,1 +1,1 @@
-"""Small, idempotent SQLite schema upgrades for Brewdar."""
+"""Small, idempotent MySQL schema upgrades for Brewdar."""

@@ -3,31 +3,40 @@ import csv
 import io
 import getpass
 import json
+import hmac
+import secrets
+import uuid
+import re
 from datetime import date, datetime
 from functools import wraps
 from urllib.parse import urlparse
-from sqlalchemy import event
-from sqlalchemy.exc import IntegrityError
-from flask import Flask, render_template, request, redirect, url_for, session, flash, abort, Response
+from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.engine import URL
+from dotenv import load_dotenv
+from flask import Flask, render_template, request, redirect, url_for, session, flash, abort, Response, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 from models import db, User, Cafe, CafeClaim, CafePhoto, MenuCategory, MenuItem, Favourite, Offer, Event, utcnow
-from migrations.public_directory import upgrade as upgrade_public_directory
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
+load_dotenv(os.path.join(BASE_DIR, ".env"))
 app = Flask(__name__)
 app.config.update(SECRET_KEY=os.environ.get("SECRET_KEY", "change-this-secret-before-deploy"),
-                  SQLALCHEMY_DATABASE_URI=os.environ.get("DATABASE_URL", "sqlite:///brewdar.db"),
+                  SQLALCHEMY_DATABASE_URI=URL.create(
+                      "mysql+mysqlconnector",
+                      username=os.environ.get("MYSQL_USER", "root"),
+                      password=os.environ.get("MYSQL_PASSWORD", ""),
+                      host=os.environ.get("MYSQL_HOST", "localhost"),
+                      port=int(os.environ.get("MYSQL_PORT", "3306")),
+                      database=os.environ.get("MYSQL_DATABASE", "brewdar_db"),
+                  ),
                   SQLALCHEMY_TRACK_MODIFICATIONS=False,
-                  UPLOAD_FOLDER=os.path.join(BASE_DIR, "uploads"), MAX_CONTENT_LENGTH=8 * 1024 * 1024)
+                  SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True},
+                  UPLOAD_FOLDER=os.path.join(BASE_DIR, "uploads"),
+                  CAFE_UPLOAD_FOLDER=os.path.join(BASE_DIR, "static", "uploads", "cafes"),
+                  MAX_CONTENT_LENGTH=8 * 1024 * 1024)
 db.init_app(app)
-with app.app_context():
-    if db.engine.url.get_backend_name() == "sqlite":
-        @event.listens_for(db.engine, "connect")
-        def enable_sqlite_foreign_keys(connection, _record):
-            cursor = connection.cursor()
-            cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.close()
 os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 
@@ -39,7 +48,8 @@ def current_user():
 
 @app.context_processor
 def inject_user():
-    return {"current_user": current_user()}
+    return {"current_user": current_user(), "cafe_photo_src": cafe_photo_src,
+            "cafe_form_csrf_token": issue_cafe_form_csrf_token}
 
 
 def login_required(role=None):
@@ -110,13 +120,206 @@ def cafe_duplicate(name, address=None, locality=None, skip_id=None):
                  if same_cafe_identity(name, address, locality, cafe.name, cafe.address, cafe.locality)), None)
 
 
+def cafe_form_values():
+    name = request.form.get("name", "").strip()
+    locality = request.form.get("city", request.form.get("locality", "")).strip() or None
+    address = request.form.get("address", "").strip() or None
+    contact = request.form.get("contact_number", request.form.get("contact", "")).strip() or None
+    category = request.form.get("category", request.form.get("cuisine", "")).strip() or None
+    price_range = request.form.get("price_range", request.form.get("budget_range", "")).strip() or None
+    opening_hours = request.form.get("opening_hours", "").strip() or None
+    facilities = request.form.get("features", request.form.get("facilities", "")).strip() or None
+    raw_cost = request.form.get("avg_cost", "").strip()
+    if not name or len(name) > 140:
+        raise ValueError("Enter a café name of 1–140 characters.")
+    if locality and len(locality) > 100:
+        raise ValueError("City or locality must be 100 characters or fewer.")
+    if address and len(address) > 240:
+        raise ValueError("Address must be 240 characters or fewer.")
+    if contact and len(contact) > 160:
+        raise ValueError("Contact number must be 160 characters or fewer.")
+    if contact and (not re.fullmatch(r"[0-9+().\-\s]{5,32}", contact) or sum(char.isdigit() for char in contact) < 5):
+        raise ValueError("Enter a valid contact number using digits and common phone punctuation.")
+    if category and len(category) > 160:
+        raise ValueError("Café category must be 160 characters or fewer.")
+    if price_range and len(price_range) > 80:
+        raise ValueError("Price range must be 80 characters or fewer.")
+    vibe = request.form.get("vibe", "").strip() or None
+    if vibe and len(vibe) > 120:
+        raise ValueError("Vibe must be 120 characters or fewer.")
+    if raw_cost:
+        try:
+            avg_cost = int(raw_cost)
+        except ValueError as exc:
+            raise ValueError("Average cost must be a whole number in INR.") from exc
+        if avg_cost < 0:
+            raise ValueError("Average cost cannot be negative.")
+    else:
+        avg_cost = None
+
+    def optional_url(*field_names):
+        raw = next((request.form.get(field, "").strip() for field in field_names if request.form.get(field, "").strip()), "")
+        if len(raw) > 500:
+            raise ValueError(f"{field_names[0].replace('_', ' ').title()} must be 500 characters or fewer.")
+        if raw and not safe_external_url(raw):
+            raise ValueError(f"{field_names[0].replace('_', ' ').title()} must be a valid HTTP or HTTPS URL.")
+        return safe_external_url(raw)
+
+    values = {
+        "name": name,
+        "locality": locality,
+        "address": address,
+        "description": request.form.get("description", "").strip() or None,
+        "contact": contact,
+        "cuisine": category,
+        "price_range": price_range,
+        "budget_range": price_range,
+        "avg_cost": avg_cost,
+        "facilities": facilities,
+        "vibe": vibe,
+        "opening_hours": opening_hours,
+        "open_hours": opening_hours,
+        "maps_url": optional_url("maps_link", "maps_url"),
+        "website_url": optional_url("website_url"),
+        "instagram_url": optional_url("instagram_url"),
+    }
+    if "rating" in request.form:
+        raw_rating = request.form.get("rating", "").strip()
+        try:
+            rating = float(raw_rating) if raw_rating else None
+        except ValueError as exc:
+            raise ValueError("Rating must be a number from 0 to 5.") from exc
+        if rating is not None and not 0 <= rating <= 5:
+            raise ValueError("Rating must be between 0 and 5.")
+        values["rating"] = rating
+    if "menu_info" in request.form:
+        values["menu_info"] = request.form.get("menu_info", "").strip() or None
+    return values
+
+
+def remove_saved_uploads(paths):
+    for path in paths:
+        try:
+            os.remove(path)
+        except OSError:
+            app.logger.warning("Could not remove incomplete café photo %s", os.path.basename(path))
+
+
 def allowed_file(filename):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
+def valid_image_upload(upload):
+    """Validate both the allowed filename suffix and the actual file signature."""
+    if not upload or not upload.filename or not allowed_file(upload.filename):
+        return False
+    extension = secure_filename(upload.filename).rsplit(".", 1)[-1].lower()
+    header = upload.stream.read(12)
+    upload.stream.seek(0)
+    if extension in {"jpg", "jpeg"}:
+        return header.startswith(b"\xff\xd8\xff")
+    if extension == "png":
+        return header.startswith(b"\x89PNG\r\n\x1a\n")
+    if extension == "webp":
+        return header[:4] == b"RIFF" and header[8:12] == b"WEBP"
+    return False
+
+
+def cafe_photo_src(photo_or_path):
+    """Resolve a stored relative static path while retaining legacy URLs."""
+    image_path = getattr(photo_or_path, "image_url", photo_or_path)
+    if not image_path:
+        return None
+    if image_path.startswith(("http://", "https://", "/")):
+        return image_path
+    return url_for("static", filename=image_path)
+
+
+def issue_cafe_form_csrf_token():
+    token = session.get("cafe_form_csrf")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["cafe_form_csrf"] = token
+    return token
+
+
+def validate_cafe_form_csrf():
+    expected = session.get("cafe_form_csrf", "")
+    submitted = request.form.get("cafe_form_csrf", "")
+    if not expected or not submitted or not hmac.compare_digest(expected, submitted):
+        abort(400)
+
+
+def save_cafe_photo_uploads(cafe, main_photo=None, additional_photos=(), fallback_main_url=None):
+    uploads = []
+    if main_photo and main_photo.filename:
+        uploads.append(main_photo)
+    uploads.extend(photo for photo in additional_photos if photo and photo.filename)
+    if len(uploads) > 9:
+        raise ValueError("Upload no more than one main photo and eight additional photos.")
+    for upload in uploads:
+        if not valid_image_upload(upload):
+            raise ValueError("Choose JPG, JPEG, PNG, or WEBP image files with valid image content.")
+
+    if main_photo and main_photo.filename:
+        for existing_photo in cafe.photos:
+            existing_photo.is_main = False
+    elif fallback_main_url:
+        main_record = next((photo for photo in cafe.photos if photo.image_url == fallback_main_url), None)
+        for existing_photo in cafe.photos:
+            existing_photo.is_main = existing_photo is main_record
+        if main_record is None:
+            cafe.photos.append(CafePhoto(image_url=fallback_main_url, is_main=True))
+    has_main_photo = any(photo.is_main for photo in cafe.photos)
+
+    cafe_directory = os.path.join(app.config["CAFE_UPLOAD_FOLDER"], str(cafe.id))
+    os.makedirs(cafe_directory, exist_ok=True)
+    relative_directory = f"uploads/cafes/{cafe.id}"
+    saved_files = []
+    try:
+        for index, upload in enumerate(uploads):
+            safe_original = secure_filename(upload.filename)
+            extension = os.path.splitext(safe_original)[1].lower()
+            if not extension:
+                extension = "." + upload.filename.rsplit(".", 1)[1].lower()
+            filename = f"{uuid.uuid4().hex}{extension}"
+            destination = os.path.join(cafe_directory, filename)
+            upload.save(destination)
+            saved_files.append(destination)
+            relative_path = f"{relative_directory}/{filename}"
+            is_main = bool(upload is main_photo and main_photo and main_photo.filename)
+            if not has_main_photo and index == 0:
+                is_main = True
+            if is_main:
+                has_main_photo = True
+            cafe.photos.append(CafePhoto(image_url=relative_path, is_main=is_main))
+        return saved_files
+    except Exception:
+        for path in saved_files:
+            try:
+                os.remove(path)
+            except OSError:
+                app.logger.warning("Could not remove incomplete café photo %s", os.path.basename(path))
+        raise
+
+
+def commit_cafe_record(cafe, main_photo=None, additional_photos=(), fallback_main_url=None):
+    saved_files = []
+    try:
+        db.session.add(cafe)
+        db.session.flush()
+        saved_files = save_cafe_photo_uploads(cafe, main_photo, additional_photos, fallback_main_url)
+        db.session.commit()
+        return saved_files
+    except Exception:
+        db.session.rollback()
+        remove_saved_uploads(saved_files)
+        raise
+
+
 @app.route("/")
 def home():
-    cafes = visible_cafes().order_by(Cafe.rating.desc().nullslast(), Cafe.name.asc()).limit(3).all()
+    cafes = visible_cafes().order_by(Cafe.rating.is_(None).asc(), Cafe.rating.desc(), Cafe.name.asc()).limit(3).all()
     return render_template("home.html", cafes=cafes)
 
 
@@ -124,15 +327,15 @@ def home():
 def cafes():
     q = visible_cafes()
     search = request.args.get("q", "").strip()
-    locality = request.args.get("locality", "").strip()
+    locality = request.args.get("city", request.args.get("locality", "")).strip()
     vibe = request.args.get("vibe", "").strip()
-    cuisine = request.args.get("cuisine", "").strip()
+    cuisine = request.args.get("category", request.args.get("cuisine", "")).strip()
     price_range = request.args.get("price_range", "").strip()
     facility = request.args.get("facility", "").strip()
     max_cost = request.args.get("max_cost", type=int)
     min_rating = request.args.get("rating", type=float)
     if search:
-        q = q.filter(db.or_(Cafe.name.ilike(f"%{search}%"), Cafe.locality.ilike(f"%{search}%")))
+        q = q.filter(db.or_(Cafe.name.ilike(f"%{search}%"), Cafe.locality.ilike(f"%{search}%"), Cafe.address.ilike(f"%{search}%")))
     if locality:
         q = q.filter(Cafe.locality.ilike(f"%{locality}%"))
     if vibe:
@@ -147,7 +350,96 @@ def cafes():
         q = q.filter(Cafe.avg_cost.isnot(None), Cafe.avg_cost <= max_cost)
     if min_rating is not None:
         q = q.filter(Cafe.rating.isnot(None), Cafe.rating >= min_rating)
-    return render_template("cafes.html", cafes=q.order_by(Cafe.rating.desc().nullslast(), Cafe.name.asc()).all())
+    return render_template("cafes.html", cafes=q.order_by(Cafe.rating.is_(None).asc(), Cafe.rating.desc(), Cafe.name.asc()).all())
+
+
+def serialize_menu_item(item):
+    return {
+        "id": item.id,
+        "name": item.item_name,
+        "category": item.category.category_name,
+        "description": item.description,
+        "price": item.price,
+        "image": cafe_photo_src(item.image_url),
+    }
+
+
+def serialize_cafe(cafe, include_menu=False):
+    data = {
+        "id": cafe.id,
+        "name": cafe.name,
+        "location": cafe.address or cafe.locality,
+        "locality": cafe.locality,
+        "city": cafe.locality,
+        "category": cafe.cuisine,
+        "description": cafe.description,
+        "price_range": cafe.display_price_range,
+        "average_cost_for_two": cafe.avg_cost,
+        "vibe": cafe.vibe,
+        "features": cafe.facility_list,
+        "opening_hours": cafe.display_hours,
+        "contact": cafe.contact,
+        "image": cafe_photo_src(cafe.photos[0]) if cafe.photos else None,
+        "demo_data": cafe.info_source == "demo_seed_fictional",
+    }
+    if include_menu:
+        data["menu"] = [serialize_menu_item(item) for category in cafe.categories for item in category.items]
+    return data
+
+
+@app.get("/discover")
+def discover():
+    return render_template("discover.html")
+
+
+@app.get("/api/cafes")
+def api_cafes():
+    query = visible_cafes()
+    search = request.args.get("q", "").strip()
+    location = request.args.get("location", "").strip()
+    vibe = request.args.get("vibe", "").strip()
+    feature = request.args.get("feature", request.args.get("features", "")).strip()
+    category = request.args.get("category", "").strip()
+    price_range = request.args.get("price_range", "").strip()
+    max_cost_raw = request.args.get("max_cost", request.args.get("budget", "")).strip()
+    if search:
+        pattern = f"%{search}%"
+        query = query.filter(or_(Cafe.name.ilike(pattern), Cafe.locality.ilike(pattern), Cafe.address.ilike(pattern)))
+    if location:
+        query = query.filter(or_(Cafe.locality.ilike(f"%{location}%"), Cafe.address.ilike(f"%{location}%")))
+    if vibe:
+        query = query.filter(Cafe.vibe.ilike(f"%{vibe}%"))
+    if feature:
+        query = query.filter(Cafe.facilities.ilike(f"%{feature}%"))
+    if category:
+        query = query.filter(Cafe.cuisine.ilike(f"%{category}%"))
+    if price_range:
+        query = query.filter(or_(Cafe.price_range == price_range, Cafe.budget_range == price_range))
+    if max_cost_raw:
+        try:
+            max_cost = int(max_cost_raw)
+            if max_cost < 0:
+                raise ValueError
+        except ValueError:
+            return jsonify(error="max_cost must be a non-negative number."), 400
+        query = query.filter(Cafe.avg_cost.isnot(None), Cafe.avg_cost <= max_cost)
+    return jsonify(cafes=[serialize_cafe(cafe) for cafe in query.order_by(Cafe.name.asc()).all()])
+
+
+@app.get("/api/cafes/<int:cafe_id>")
+def api_cafe(cafe_id):
+    cafe = visible_cafes().filter_by(id=cafe_id).first()
+    if cafe is None:
+        return jsonify(error="Café not found."), 404
+    return jsonify(cafe=serialize_cafe(cafe, include_menu=True))
+
+
+@app.get("/api/cafes/<int:cafe_id>/menu")
+def api_cafe_menu(cafe_id):
+    cafe = visible_cafes().filter_by(id=cafe_id).first()
+    if cafe is None:
+        return jsonify(error="Café not found."), 404
+    return jsonify(cafe_id=cafe.id, menu=[serialize_menu_item(item) for category in cafe.categories for item in category.items])
 
 
 @app.route("/cafe/<int:cafe_id>", methods=["GET", "POST"])
@@ -189,7 +481,7 @@ def claim_cafe(cafe_id):
         if len(details) < 20:
             flash("Please provide at least 20 characters explaining how you can verify ownership.", "danger")
             return render_template("claim_cafe.html", cafe=cafe)
-        claim = CafeClaim(cafe_id=cafe.id, claimant_id=user.id, verification_details=details,
+        claim = CafeClaim(cafe_id=cafe.id, active_cafe_id=cafe.id, claimant_id=user.id, verification_details=details,
                           evidence_url=safe_external_url(request.form.get("evidence_url")))
         db.session.add(claim)
         try:
@@ -318,42 +610,55 @@ def owner_dashboard():
 @login_required("owner")
 def owner_new_cafe():
     if request.method == "POST":
-        cafe = Cafe(owner_id=current_user().id, name=request.form["name"].strip(), locality=request.form.get("locality", "").strip() or None, address=request.form.get("address", "").strip() or None, description=request.form.get("description", "").strip() or None, vibe=request.form.get("vibe", "").strip() or None, budget_range=request.form.get("budget_range", "").strip() or None, avg_cost=request.form.get("avg_cost", type=int), facilities=request.form.get("facilities", "").strip() or None, open_hours=request.form.get("opening_hours", "").strip() or None, opening_hours=request.form.get("opening_hours", "").strip() or None, cuisine=request.form.get("cuisine", "").strip() or None, price_range=request.form.get("price_range", "").strip() or None, contact=request.form.get("contact", "").strip() or None, maps_url=safe_external_url(request.form.get("maps_url")), website_url=safe_external_url(request.form.get("website_url")), instagram_url=safe_external_url(request.form.get("instagram_url")), approval_status="pending", claim_status="pending", verification_status="unverified", info_source="owner_submission")
-        db.session.add(cafe); db.session.commit()
-        photo = request.files.get("photo")
-        if photo and photo.filename and allowed_file(photo.filename):
-            filename = secure_filename(photo.filename)
-            filename = f"{cafe.id}_{filename}"
-            photo.save(os.path.join(app.config["UPLOAD_FOLDER"], filename))
-            db.session.add(CafePhoto(cafe_id=cafe.id, image_url=url_for("uploaded_file", filename=filename))); db.session.commit()
-        flash("Listing sent for review.", "success"); return redirect(url_for("owner_dashboard"))
+        validate_cafe_form_csrf()
+        try:
+            values = cafe_form_values()
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            return render_template("owner_cafe_form.html", cafe=None), 400
+        if cafe_duplicate(values["name"], values["address"], values["locality"]):
+            flash("A caf? with this name and location already exists.", "warning")
+            return render_template("owner_cafe_form.html", cafe=None), 400
+        cafe = Cafe(**values, owner_id=current_user().id, approval_status="pending",
+                    claim_status="pending", verification_status="unverified", info_source="owner_submission")
+        try:
+            commit_cafe_record(cafe, request.files.get("main_photo"), request.files.getlist("additional_photos"))
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            return render_template("owner_cafe_form.html", cafe=None), 400
+        flash("Caf? submitted for admin review. It will appear in discovery after approval.", "success")
+        session.pop("cafe_form_csrf", None)
+        return redirect(url_for("owner_dashboard"))
     return render_template("owner_cafe_form.html", cafe=None)
 
 
 @app.route("/owner/cafe/<int:cafe_id>/edit", methods=["GET", "POST"])
 @login_required("owner")
 def owner_edit_cafe(cafe_id):
-    cafe = get_or_404(Cafe, cafe_id); owns(cafe, require_approved=True)
+    cafe = get_or_404(Cafe, cafe_id)
+    owns(cafe, require_approved=True)
     if request.method == "POST":
-        if not request.form.get("name", "").strip():
-            flash("Café name is required.", "danger")
-            return render_template("owner_cafe_form.html", cafe=cafe)
-        for field in ("name", "locality", "address", "description", "vibe", "budget_range", "facilities", "cuisine", "price_range", "contact"):
-            value = request.form.get(field, "").strip()
-            setattr(cafe, field, value or None)
-        cafe.avg_cost = request.form.get("avg_cost", type=int)
-        cafe.open_hours = request.form.get("opening_hours", "").strip() or None
-        cafe.opening_hours = cafe.open_hours
-        cafe.maps_url = safe_external_url(request.form.get("maps_url"))
-        cafe.website_url = safe_external_url(request.form.get("website_url"))
-        cafe.instagram_url = safe_external_url(request.form.get("instagram_url"))
+        validate_cafe_form_csrf()
+        try:
+            values = cafe_form_values()
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            return render_template("owner_cafe_form.html", cafe=cafe), 400
+        if cafe_duplicate(values["name"], values["address"], values["locality"], cafe.id):
+            flash("A caf? with this name and location already exists.", "warning")
+            return render_template("owner_cafe_form.html", cafe=cafe), 400
+        for field, value in values.items():
+            setattr(cafe, field, value)
         cafe.info_source = "owner_updated"
         cafe.approval_status = "pending"
-        photo = request.files.get("photo")
-        if photo and photo.filename and allowed_file(photo.filename):
-            filename = secure_filename(photo.filename); filename = f"{cafe.id}_{filename}"
-            photo.save(os.path.join(app.config["UPLOAD_FOLDER"], filename)); db.session.add(CafePhoto(cafe_id=cafe.id, image_url=url_for("uploaded_file", filename=filename)))
-        db.session.commit(); flash("Changes saved and sent for review.", "success"); return redirect(url_for("owner_dashboard"))
+        try:
+            commit_cafe_record(cafe, request.files.get("main_photo"), request.files.getlist("additional_photos"))
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            return render_template("owner_cafe_form.html", cafe=cafe), 400
+        flash("Changes saved and sent for review.", "success")
+        session.pop("cafe_form_csrf", None)
+        return redirect(url_for("owner_dashboard"))
     return render_template("owner_cafe_form.html", cafe=cafe)
 
 
@@ -404,6 +709,10 @@ def owner_delete_menu_item(item_id):
 def owner_delete_photo(photo_id):
     photo = get_or_404(CafePhoto, photo_id)
     owns(photo.cafe, require_approved=True)
+    if photo.is_main:
+        replacement = next((candidate for candidate in photo.cafe.photos if candidate.id != photo.id), None)
+        if replacement:
+            replacement.is_main = True
     db.session.delete(photo)
     db.session.commit()
     flash("Photo removed from the café listing.", "info")
@@ -476,40 +785,45 @@ def admin_dashboard():
 def admin_cafe_form(cafe_id=None):
     cafe = get_or_404(Cafe, cafe_id) if cafe_id else None
     if request.method == "POST":
-        name = request.form.get("name", "").strip()
-        if not name:
-            flash("Café name is required.", "danger")
-            return render_template("admin_cafe_form.html", cafe=cafe)
-        address = request.form.get("address", "").strip() or None
-        locality = request.form.get("locality", "").strip() or None
-        if cafe_duplicate(name, address, locality, cafe.id if cafe else None):
-            flash("A café with this name, address, and locality already exists.", "warning")
-            return render_template("admin_cafe_form.html", cafe=cafe)
-        if cafe is None:
-            cafe = Cafe(name=name, approval_status="approved", claim_status="unclaimed", verification_status="unverified", is_active=True)
-            db.session.add(cafe)
-        cafe.name, cafe.address, cafe.locality = name, address, locality
-        for field in ("description", "contact", "opening_hours", "cuisine", "price_range", "maps_url", "website_url", "instagram_url", "rating_source", "info_source", "verification_source_url", "menu_info", "vibe"):
-            value = request.form.get(field, "").strip()
-            setattr(cafe, field, safe_external_url(value) if field.endswith("_url") else (value or None))
-        cafe.open_hours = cafe.opening_hours
-        cafe.budget_range = cafe.price_range
+        validate_cafe_form_csrf()
         try:
-            cafe.verified_date = date.fromisoformat(request.form.get("verified_date", "")) if request.form.get("verified_date") else None
+            values = cafe_form_values()
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            return render_template("admin_cafe_form.html", cafe=cafe), 400
+        if cafe_duplicate(values["name"], values["address"], values["locality"], cafe.id if cafe else None):
+            flash("A caf? with this name, address, and city already exists.", "warning")
+            return render_template("admin_cafe_form.html", cafe=cafe), 400
+        if cafe is None:
+            cafe = Cafe(approval_status="approved", claim_status="unclaimed",
+                        verification_status="unverified", is_active=True)
+        for field, value in values.items():
+            setattr(cafe, field, value)
+        cafe.info_source = request.form.get("info_source", "").strip() or (cafe.info_source if cafe.info_source else "admin_entry")
+        cafe.rating_source = request.form.get("rating_source", "").strip() or None
+        verification_url = request.form.get("verification_source_url", "").strip()
+        if verification_url and not safe_external_url(verification_url):
+            flash("Verification source must be a valid HTTP or HTTPS URL.", "danger")
+            return render_template("admin_cafe_form.html", cafe=cafe), 400
+        cafe.verification_source_url = safe_external_url(verification_url)
+        try:
+            verified_date = request.form.get("verified_date", "").strip()
+            cafe.verified_date = date.fromisoformat(verified_date) if verified_date else None
         except ValueError:
-            flash("Source-check date must use YYYY-MM-DD.", "danger")
-            return render_template("admin_cafe_form.html", cafe=cafe)
-        cafe.avg_cost = request.form.get("avg_cost", type=int)
-        cafe.rating = request.form.get("rating", type=float)
-        if cafe.rating is not None and not 0 <= cafe.rating <= 5:
-            cafe.rating = None
-            flash("Rating must be between 0 and 5; the café was saved without a rating.", "warning")
-        image_url = safe_external_url(request.form.get("image_url"))
-        db.session.flush()
-        if image_url and not CafePhoto.query.filter_by(cafe_id=cafe.id, image_url=image_url).first():
-            db.session.add(CafePhoto(cafe_id=cafe.id, image_url=image_url))
-        db.session.commit()
-        flash("Café record saved.", "success")
+            flash("Source check date must use YYYY-MM-DD.", "danger")
+            return render_template("admin_cafe_form.html", cafe=cafe), 400
+        image_url = request.form.get("image_url", "").strip()
+        if image_url and not safe_external_url(image_url):
+            flash("Image URL must be a valid HTTP or HTTPS URL.", "danger")
+            return render_template("admin_cafe_form.html", cafe=cafe), 400
+        try:
+            commit_cafe_record(cafe, request.files.get("main_photo"), request.files.getlist("additional_photos"),
+                               fallback_main_url=safe_external_url(image_url))
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            return render_template("admin_cafe_form.html", cafe=cafe), 400
+        flash("Caf? record saved.", "success")
+        session.pop("cafe_form_csrf", None)
         return redirect(url_for("admin_dashboard"))
     return render_template("admin_cafe_form.html", cafe=cafe)
 
@@ -549,8 +863,10 @@ def admin_claim_action(claim_id, action):
         cafe.claim_status = "claimed"
         cafe.verification_status = "verified"
         claim.status = "approved"
+        claim.active_cafe_id = None
     elif action == "reject":
         claim.status = "rejected"
+        claim.active_cafe_id = None
         claim.admin_note = request.form.get("admin_note", "").strip() or None
         cafe.claim_status = "unclaimed"
         cafe.verification_status = "unverified"
@@ -636,7 +952,7 @@ def admin_csv_import():
             db.session.add(cafe)
             db.session.flush()
             if image_url:
-                db.session.add(CafePhoto(cafe_id=cafe.id, image_url=image_url, source_url=image_source_url))
+                db.session.add(CafePhoto(cafe_id=cafe.id, image_url=image_url, source_url=image_source_url, is_main=True))
             categories = {}
             for item in menu:
                 category_name = item["category"].strip()
@@ -690,17 +1006,37 @@ def contact():
     return render_template("contact.html")
 
 
+@app.errorhandler(SQLAlchemyError)
+def database_error(error):
+    db.session.rollback()
+    mysql_error = getattr(error, "orig", None)
+    mysql_errno = getattr(mysql_error, "errno", None)
+    app.logger.error("Database operation failed (%s, MySQL %s): %s", error.__class__.__name__,
+                     mysql_errno or "unknown", getattr(mysql_error, "msg", "database request failed"))
+    if mysql_errno == 1045:
+        message = "MySQL rejected the configured credentials. Set MYSQL_USER and MYSQL_PASSWORD in .env, then restart Flask."
+    elif mysql_errno == 1049:
+        message = "The brewdar_db database is missing. Run init_db.py to create it."
+    elif mysql_errno in {2002, 2003, 2005}:
+        message = "Could not reach MySQL. Check that MySQL Server is running and MYSQL_HOST and MYSQL_PORT are correct."
+    elif mysql_errno == 1146:
+        message = "The Brewdar tables are missing. Run init_db.py to create them."
+    else:
+        message = "The café database is temporarily unavailable. Check the MySQL setup and try again."
+    if request.path.startswith("/api/"):
+        return jsonify(error=message), 503
+    return render_template("error.html", code=503, message=message), 503
+
+
 @app.errorhandler(403)
 def forbidden(_): return render_template("error.html", code=403, message="You don’t have access to this page."), 403
 
 
 @app.errorhandler(404)
-def not_found(_): return render_template("error.html", code=404, message="We couldn’t find that page."), 404
-
-
-with app.app_context():
-    db.create_all()
-    upgrade_public_directory(db.engine)
+def not_found(_):
+    if request.path.startswith("/api/"):
+        return jsonify(error="Café not found or the café ID is invalid."), 404
+    return render_template("error.html", code=404, message="We couldn’t find that page."), 404
 
 
 if __name__ == "__main__":

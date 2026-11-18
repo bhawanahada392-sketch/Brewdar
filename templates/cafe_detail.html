@@ -3,10 +3,11 @@
 {% block content %}
 <div class="container detail-page">
   <a class="text-link" href="{{url_for('cafes')}}">← Kota café directory</a>
-  {% if cafe.photos %}<div class="detail-cover" style="background-image:url('{{cafe.photos[0].image_url}}')">{% if cafe.rating is not none %}<span class="rating"><i class="fa-solid fa-star"></i> {{'%.1f'|format(cafe.rating)}}</span>{% endif %}</div>{% if cafe.photos[0].source_url %}<p class="photo-credit">Photo: <a href="{{cafe.photos[0].source_url}}" target="_blank" rel="noopener noreferrer">café website</a></p>{% endif %}
+  {% if cafe.photos %}<div class="detail-cover" style="background-image:url('{{cafe_photo_src(cafe.photos[0])}}')"><img class="detail-cover-image" src="{{ cafe_photo_src(cafe.photos[0]) }}" alt="Photo of {{ cafe.name }}">{% if cafe.rating is not none %}<span class="rating"><i class="fa-solid fa-star"></i> {{'%.1f'|format(cafe.rating)}}</span>{% endif %}</div>{% if cafe.photos[0].source_url %}<p class="photo-credit">Photo: <a href="{{cafe.photos[0].source_url}}" target="_blank" rel="noopener noreferrer">café website</a></p>{% endif %}
   {% else %}<div class="detail-cover detail-placeholder"><i class="fa-solid fa-mug-hot"></i><span>Photo not available</span>{% if cafe.rating is not none %}<span class="rating"><i class="fa-solid fa-star"></i> {{'%.1f'|format(cafe.rating)}}</span>{% endif %}</div>{% endif %}
   <div class="detail-grid">
     <div>
+      {% if cafe.info_source == 'demo_seed_fictional' %}<span class="detail-demo-badge">Fictional demo listing · illustrative information</span>{% endif %}
       <span class="eyebrow">{{cafe.locality or 'Locality information not available'}}{% if cafe.display_price_range %} · {{cafe.display_price_range}}{% endif %}</span>
       <h1>{{cafe.name}}</h1>
       <p class="lead">{{cafe.cuisine or cafe.vibe or 'Cuisine information not available'}}</p>
@@ -15,7 +16,7 @@
       <p><i class="fa-solid fa-location-dot"></i> {{cafe.address or 'Address not available'}}{% if cafe.locality %}, {{cafe.locality}}{% endif %}</p>
       <p><i class="fa-regular fa-clock"></i> {{cafe.display_hours or 'Opening hours not available'}}</p>
       <p><i class="fa-solid fa-phone"></i> {{cafe.contact or 'Contact information not available'}}</p>
-      <p><i class="fa-solid fa-wallet"></i> {% if cafe.avg_cost is not none %}Approx. ₹{{cafe.avg_cost}} per person{% else %}Average cost not available{% endif %}</p>
+      <p><i class="fa-solid fa-wallet"></i> {% if cafe.avg_cost is not none %}Average cost for two: ₹{{cafe.avg_cost}}{% else %}Average cost not available{% endif %}</p>
       <p><i class="fa-solid fa-star"></i> {% if cafe.rating is not none %}{{'%.1f'|format(cafe.rating)}}{% else %}Rating not available{% endif %}{% if cafe.rating_source %} · Rating source: {{cafe.rating_source}}{% endif %}</p>
       <p><i class="fa-solid fa-circle-info"></i> Information source: {{cafe.info_source or 'Not specified'}}</p>
       {% if cafe.verification_source_url %}<p>Source record: <a class="text-link" href="{{cafe.verification_source_url}}" target="_blank" rel="noopener noreferrer">View verification source</a></p>{% endif %}
@@ -23,8 +24,8 @@
       <div class="d-flex flex-wrap gap-2 mb-4">{% for f in cafe.facility_list %}<span class="tag">{{f}}</span>{% endfor %}</div>
       <h2>Menu</h2>
       {% if cafe.menu_info %}<p>{{cafe.menu_info}}</p>{% endif %}
-      {% for cat in cafe.categories %}<h5 class="mt-3">{{cat.category_name}}</h5>{% for item in cat.items %}<div class="menu-line"><span>{{item.item_name}}</span><b>{% if item.price is not none %}₹{{item.price}}{% else %}Price not available{% endif %}</b></div>{% else %}<p class="muted">Menu details not available.</p>{% endfor %}{% else %}{% if not cafe.menu_info %}<p class="muted">Menu details not available.</p>{% endif %}{% endfor %}
-      {% if cafe.photos|length > 1 %}<h2 class="mt-4">Photos</h2><div class="photo-gallery">{% for photo in cafe.photos[1:] %}<img src="{{photo.image_url}}" alt="Photo of {{cafe.name}}">{% endfor %}</div>{% endif %}
+      {% for cat in cafe.categories %}<h5 class="mt-3">{{cat.category_name}}</h5>{% for item in cat.items %}<div class="menu-item-detail">{% if item.image_url %}<img src="{{cafe_photo_src(item.image_url)}}" alt="{{item.item_name}}">{% else %}<span class="discover-photo-placeholder">☕</span>{% endif %}<div><b>{{item.item_name}}</b>{% if item.description %}<span class="menu-item-description">{{item.description}}</span>{% endif %}</div><b>{% if item.price is not none %}₹{{item.price}}{% else %}Price not available{% endif %}</b></div>{% else %}<p class="muted">Menu details not available.</p>{% endfor %}{% else %}{% if not cafe.menu_info %}<p class="muted">Menu details not available.</p>{% endif %}{% endfor %}
+      {% if cafe.photos|length > 1 %}<h2 class="mt-4">Photos</h2><div class="photo-gallery">{% for photo in cafe.photos[1:] %}<img src="{{cafe_photo_src(photo)}}" alt="Photo of {{cafe.name}}">{% endfor %}</div>{% endif %}
     </div>
     <aside class="detail-aside"><div class="side-card"><span class="eyebrow">PLAN YOUR VISIT</span><h3>{{cafe.name}}</h3>
       {% if cafe.maps_url %}<a class="btn btn-coffee w-100" target="_blank" rel="noopener noreferrer" href="{{cafe.maps_url}}">Open map</a>{% else %}<p>Map link not available.</p>{% endif %}

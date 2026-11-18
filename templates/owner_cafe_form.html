@@ -1,1 +1,32 @@
-{% extends 'base.html' %}{% block title %}{{'Edit' if cafe else 'Add'}} a café{% endblock %}{% block content %}<section class="auth-wrap"><div class="auth-card wide"><span class="eyebrow">{{'REFRESH YOUR LISTING' if cafe else 'LET YOUR PEOPLE FIND YOU'}}</span><h1>{{'Edit your café.' if cafe else 'Add your café.'}}</h1><p class="muted">{{'Approved claimed listings only. Updates return to admin review.' if cafe else 'New listings go through admin review before they appear publicly.'}}</p><form method="post" enctype="multipart/form-data"><div class="form-grid"><div><label>Café name *</label><input class="form-control" name="name" value="{{cafe.name if cafe else ''}}" required></div><div><label>Locality</label><input class="form-control" name="locality" value="{{cafe.locality if cafe else ''}}"></div><div><label>Address</label><input class="form-control" name="address" value="{{cafe.address if cafe else ''}}"></div><div><label>Contact</label><input class="form-control" name="contact" value="{{cafe.contact if cafe else ''}}"></div><div><label>Cuisine</label><input class="form-control" name="cuisine" value="{{cafe.cuisine if cafe else ''}}"></div><div><label>Vibe</label><input class="form-control" name="vibe" value="{{cafe.vibe if cafe else ''}}"></div><div><label>Price range</label><input class="form-control" name="price_range" value="{{cafe.price_range or cafe.budget_range if cafe else ''}}"></div><div><label>Average cost / person (₹)</label><input class="form-control" name="avg_cost" type="number" min="0" value="{{cafe.avg_cost if cafe and cafe.avg_cost is not none else ''}}"></div><div class="span-2"><label>Opening hours</label><textarea class="form-control" name="opening_hours" rows="2">{{cafe.display_hours if cafe else ''}}</textarea></div><div><label>Maps URL</label><input class="form-control" name="maps_url" type="url" value="{{cafe.maps_url if cafe else ''}}"></div><div><label>Website URL</label><input class="form-control" name="website_url" type="url" value="{{cafe.website_url if cafe else ''}}"></div><div><label>Instagram URL</label><input class="form-control" name="instagram_url" type="url" value="{{cafe.instagram_url if cafe else ''}}"></div><div><label>Facilities</label><input class="form-control" name="facilities" value="{{cafe.facilities if cafe else ''}}"></div><div class="span-2"><label>Description</label><textarea class="form-control" name="description" rows="4">{{cafe.description if cafe else ''}}</textarea></div><div class="span-2"><label>Photo upload</label><input class="form-control" type="file" name="photo" accept="image/png,image/jpeg,image/webp"></div></div><button class="btn btn-coffee w-100 mt-4">{{'Save and send for review' if cafe else 'Submit listing'}}</button></form></div></section>{% endblock %}
+{% extends 'base.html' %}
+{% block title %}{{ 'Edit' if cafe else 'Add' }} café{% endblock %}
+{% block content %}
+<section class="auth-wrap"><div class="auth-card wide">
+  <span class="eyebrow">{{ 'REFRESH YOUR LISTING' if cafe else 'LET PEOPLE FIND YOU' }}</span>
+  <h1>{{ 'Edit your café.' if cafe else 'Add your café.' }}</h1>
+  <p class="muted">{{ 'Updates return to admin review.' if cafe else 'New listings appear in discovery after admin approval.' }}</p>
+  <form method="post" enctype="multipart/form-data">
+    <input type="hidden" name="cafe_form_csrf" value="{{ cafe_form_csrf_token() }}">
+    <div class="form-grid">
+      <div><label>Café name *</label><input class="form-control" name="name" maxlength="140" value="{{ cafe.name if cafe else '' }}" required></div>
+      <div><label>City or locality</label><input class="form-control" name="locality" maxlength="100" value="{{ cafe.locality if cafe else '' }}"></div>
+      <div class="span-2"><label>Full address</label><input class="form-control" name="address" maxlength="240" value="{{ cafe.address if cafe else '' }}"></div>
+      <div><label>Contact number</label><input class="form-control" name="contact" maxlength="160" value="{{ cafe.contact if cafe else '' }}"></div>
+      <div><label>Café category</label><input class="form-control" name="cuisine" maxlength="160" placeholder="Coffee shop, bakery, tea house" value="{{ cafe.cuisine if cafe else '' }}"></div>
+      <div><label>Price range</label><input class="form-control" name="price_range" maxlength="80" placeholder="₹₹ or Budget-friendly" value="{{ cafe.display_price_range if cafe else '' }}"></div>
+      <div><label>Average cost for two (₹)</label><input class="form-control" name="avg_cost" type="number" min="0" step="1" value="{{ cafe.avg_cost if cafe and cafe.avg_cost is not none else '' }}"></div>
+      <div class="span-2"><label>Description</label><textarea class="form-control" name="description" rows="4">{{ cafe.description if cafe else '' }}</textarea></div>
+      <div><label>Opening hours</label><input class="form-control" name="opening_hours" maxlength="500" value="{{ cafe.display_hours if cafe else '' }}"></div>
+      <div><label>Google Maps link</label><input class="form-control" name="maps_url" type="url" placeholder="https://maps.google.com/..." value="{{ cafe.maps_url if cafe else '' }}"></div>
+      <div><label>Website</label><input class="form-control" name="website_url" type="url" value="{{ cafe.website_url if cafe else '' }}"></div>
+      <div><label>Instagram</label><input class="form-control" name="instagram_url" type="url" value="{{ cafe.instagram_url if cafe else '' }}"></div>
+      <div><label>Vibe</label><input class="form-control" name="vibe" maxlength="120" placeholder="Cozy, rooftop, study-friendly" value="{{ cafe.vibe if cafe else '' }}"></div>
+      <div><label>Features</label><input class="form-control" name="facilities" placeholder="Wi-Fi, AC, outdoor seating, charging points" value="{{ cafe.facilities if cafe else '' }}"></div>
+      <div class="span-2"><label>Main café photograph</label><input class="form-control" type="file" name="main_photo" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"></div>
+      <div class="span-2"><label>Additional photographs</label><input class="form-control" type="file" name="additional_photos" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple><small class="muted">Up to eight additional images; up to 8 MB total.</small></div>
+      {% if cafe and cafe.photos %}<div class="span-2"><label>Current photographs</label><div class="photo-gallery">{% for photo in cafe.photos %}<img src="{{ cafe_photo_src(photo) }}" alt="Photo of {{ cafe.name }}">{% endfor %}</div></div>{% endif %}
+    </div>
+    <button class="btn btn-coffee w-100 mt-4">{{ 'Save changes' if cafe else 'Add Café' }}</button>
+  </form>
+</div></section>
+{% endblock %}

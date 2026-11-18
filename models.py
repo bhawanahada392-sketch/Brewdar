@@ -23,6 +23,10 @@ class User(db.Model):
 class Cafe(db.Model):
     __table_args__ = (
         db.CheckConstraint("claim_status IN ('unclaimed', 'pending', 'claimed')", name="ck_cafe_claim_status"),
+        db.Index("ix_cafe_vibe", "vibe"),
+        db.Index("ix_cafe_avg_cost", "avg_cost"),
+        db.Index("ix_cafe_name", "name"),
+        db.Index("ix_cafe_facilities", "facilities", mysql_length=191),
     )
     id = db.Column(db.Integer, primary_key=True)
     owner_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"), nullable=True, index=True)
@@ -56,8 +60,9 @@ class Cafe(db.Model):
     created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
     updated_at = db.Column(db.DateTime, default=utcnow, onupdate=utcnow, nullable=False)
     owner = db.relationship("User", back_populates="cafes")
-    photos = db.relationship("CafePhoto", back_populates="cafe", cascade="all, delete-orphan")
-    categories = db.relationship("MenuCategory", back_populates="cafe", cascade="all, delete-orphan")
+    photos = db.relationship("CafePhoto", back_populates="cafe", cascade="all, delete-orphan",
+                             order_by=lambda: (CafePhoto.is_main.desc(), CafePhoto.id))
+    categories = db.relationship("MenuCategory", back_populates="cafe", cascade="all, delete-orphan", order_by="MenuCategory.id")
     favourites = db.relationship("Favourite", back_populates="cafe", cascade="all, delete-orphan")
     offers = db.relationship("Offer", back_populates="cafe", cascade="all, delete-orphan")
     events = db.relationship("Event", back_populates="cafe", cascade="all, delete-orphan")
@@ -85,16 +90,15 @@ class CafeClaim(db.Model):
     verification_details = db.Column(db.Text, nullable=False)
     evidence_url = db.Column(db.String(500), nullable=True)
     status = db.Column(db.String(20), nullable=False, default="pending", index=True)
+    active_cafe_id = db.Column(db.Integer, nullable=True)
     admin_note = db.Column(db.Text, nullable=True)
     created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
     reviewed_at = db.Column(db.DateTime, nullable=True)
     cafe = db.relationship("Cafe", back_populates="claims")
     claimant = db.relationship("User", back_populates="cafe_claims")
     __table_args__ = (
-        db.CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_cafe_claim_status"),
-        db.Index("uq_pending_cafe_claim", "cafe_id", unique=True,
-                 sqlite_where=db.text("status = 'pending'"),
-                 postgresql_where=db.text("status = 'pending'")),
+        db.CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_cafe_claim_request_status"),
+        db.Index("uq_cafe_claim_active_cafe", "active_cafe_id", unique=True),
     )
 
 
@@ -103,22 +107,26 @@ class CafePhoto(db.Model):
     cafe_id = db.Column(db.Integer, db.ForeignKey("cafe.id"), nullable=False)
     image_url = db.Column(db.String(500), nullable=False)
     source_url = db.Column(db.String(500), nullable=True)
+    is_main = db.Column(db.Boolean, nullable=False, default=False)
     cafe = db.relationship("Cafe", back_populates="photos")
 
 
 class MenuCategory(db.Model):
+    __table_args__ = (db.Index("ix_menu_category_cafe_name", "cafe_id", "category_name"),)
     id = db.Column(db.Integer, primary_key=True)
-    cafe_id = db.Column(db.Integer, db.ForeignKey("cafe.id"), nullable=False)
+    cafe_id = db.Column(db.Integer, db.ForeignKey("cafe.id", ondelete="CASCADE"), nullable=False, index=True)
     category_name = db.Column(db.String(100), nullable=False)
     cafe = db.relationship("Cafe", back_populates="categories")
-    items = db.relationship("MenuItem", back_populates="category", cascade="all, delete-orphan")
+    items = db.relationship("MenuItem", back_populates="category", cascade="all, delete-orphan", order_by="MenuItem.id")
 
 
 class MenuItem(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    category_id = db.Column(db.Integer, db.ForeignKey("menu_category.id"), nullable=False)
+    category_id = db.Column(db.Integer, db.ForeignKey("menu_category.id", ondelete="CASCADE"), nullable=False, index=True)
     item_name = db.Column(db.String(120), nullable=False)
     price = db.Column(db.Integer, nullable=False)
+    description = db.Column(db.Text, nullable=True)
+    image_url = db.Column(db.String(500), nullable=True)
     category = db.relationship("MenuCategory", back_populates="items")
 
 

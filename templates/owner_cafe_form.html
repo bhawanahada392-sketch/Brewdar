@@ -5,17 +5,18 @@
   <span class="eyebrow">{{ 'REFRESH YOUR LISTING' if cafe else 'LET PEOPLE FIND YOU' }}</span>
   <h1>{{ 'Edit your café.' if cafe else 'Add your café.' }}</h1>
   <p class="muted">{{ 'Updates return to admin review.' if cafe else 'New listings appear in discovery after admin approval.' }}</p>
-  <form method="post" enctype="multipart/form-data">
+  {% if cafes %}<form class="owner-cafe-switch" method="get" action="{{url_for('owner_workspace',section='information')}}"><label for="cafe-switch">Managing</label><select id="cafe-switch" class="form-select" name="cafe_id" onchange="this.form.submit()">{% for item in cafes %}<option value="{{item.id}}" {% if item.id == cafe.id %}selected{% endif %}>{{item.name}}</option>{% endfor %}</select></form>{% endif %}
+  <form method="post" action="{{url_for('owner_edit_cafe',cafe_id=cafe.id) if cafe else url_for('owner_new_cafe')}}" enctype="multipart/form-data">{{ csrf_field() }}
     <input type="hidden" name="cafe_form_csrf" value="{{ cafe_form_csrf_token() }}">
     <div class="form-grid">
       <div><label>Café name *</label><input class="form-control" name="name" maxlength="140" value="{{ cafe.name if cafe else '' }}" required></div>
       <div><label>City or locality</label><input class="form-control" name="locality" maxlength="100" value="{{ cafe.locality if cafe else '' }}"></div>
-      <div class="span-2"><label>Full address</label><input class="form-control" name="address" maxlength="240" value="{{ cafe.address if cafe else '' }}"></div>
-      <div><label>Contact number</label><input class="form-control" name="contact" maxlength="160" value="{{ cafe.contact if cafe else '' }}"></div>
-      <div><label>Café category</label><input class="form-control" name="cuisine" maxlength="160" placeholder="Coffee shop, bakery, tea house" value="{{ cafe.cuisine if cafe else '' }}"></div>
+      <div class="span-2"><label>Full address{% if not cafe %} *{% endif %}</label><input class="form-control" name="address" maxlength="240" value="{{ cafe.address if cafe else '' }}" {% if not cafe %}required{% endif %}></div>
+      <div><label>Contact number{% if not cafe %} *{% endif %}</label><input class="form-control" name="contact" maxlength="160" value="{{ cafe.contact if cafe else '' }}" {% if not cafe %}required{% endif %}></div>
+      <div><label>Café category{% if not cafe %} *{% endif %}</label><input class="form-control" name="cuisine" maxlength="160" placeholder="Coffee shop, bakery, tea house" value="{{ cafe.cuisine if cafe else '' }}" {% if not cafe %}required{% endif %}></div>
       <div><label>Price range</label><input class="form-control" name="price_range" maxlength="80" placeholder="₹₹ or Budget-friendly" value="{{ cafe.display_price_range if cafe else '' }}"></div>
       <div><label>Average cost for two (₹)</label><input class="form-control" name="avg_cost" type="number" min="0" step="1" value="{{ cafe.avg_cost if cafe and cafe.avg_cost is not none else '' }}"></div>
-      <div class="span-2"><label>Description</label><textarea class="form-control" name="description" rows="4">{{ cafe.description if cafe else '' }}</textarea></div>
+      <div class="span-2"><label>Description{% if not cafe %} *{% endif %}</label><textarea class="form-control" name="description" rows="4" {% if not cafe %}required{% endif %}>{{ cafe.description if cafe else '' }}</textarea></div>
       <div><label>Opening hours</label><input class="form-control" name="opening_hours" maxlength="500" value="{{ cafe.display_hours if cafe else '' }}"></div>
       <div><label>Google Maps link</label><input class="form-control" name="maps_url" type="url" placeholder="https://maps.google.com/..." value="{{ cafe.maps_url if cafe else '' }}"></div>
       <div><label>Website</label><input class="form-control" name="website_url" type="url" value="{{ cafe.website_url if cafe else '' }}"></div>

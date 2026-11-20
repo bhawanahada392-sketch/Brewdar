@@ -1,1 +1,98 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{% block title %}Brewdar{% endblock %} · Find Your Vibe</title><link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet"><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css"><link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}"><link rel="stylesheet" href="{{ url_for('static',filename='discover.css') }}"></head><body><nav class="navbar navbar-expand-lg navbar-light sticky-top"><div class="container"><a class="navbar-brand" href="{{url_for('home')}}"><span class="brand-icon">☕</span> brewdar</a><button class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#nav"><span class="navbar-toggler-icon"></span></button><div class="collapse navbar-collapse" id="nav"><ul class="navbar-nav mx-auto"><li><a class="nav-link" href="{{url_for('cafes')}}">Caf?s</a></li><li><a class="nav-link" href="{{url_for('discover')}}">Discover</a></li><li><a class="nav-link" href="{{url_for('recommendations')}}">For you</a></li><li><a class="nav-link" href="{{url_for('offers')}}">Offers</a></li><li><a class="nav-link" href="{{url_for('events')}}">What's on</a></li><li><a class="nav-link" href="{{url_for('about')}}">Our story</a></li></ul><div class="d-flex gap-2 align-items-center">{% if current_user and current_user.role=='admin' %}<a class="btn btn-sm btn-outline-coffee" href="{{url_for('admin_cafe_form')}}">Add Caf?</a>{% elif current_user and current_user.role=='owner' %}<a class="btn btn-sm btn-outline-coffee" href="{{url_for('owner_new_cafe')}}">Add Caf?</a>{% endif %}{% if current_user %}{% if current_user.role=='owner' %}<a class="btn btn-sm btn-outline-coffee" href="{{url_for('owner_dashboard')}}">Dashboard</a>{% elif current_user.role=='admin' %}<a class="btn btn-sm btn-outline-coffee" href="{{url_for('admin_dashboard')}}">Admin</a>{% else %}<a class="nav-link" href="{{url_for('favourites')}}"><i class="fa-regular fa-heart"></i></a>{% endif %}<a class="btn btn-sm btn-coffee" href="{{url_for('profile')}}">{{current_user.username}}</a><a class="nav-link" href="{{url_for('logout')}}">Sign out</a>{% else %}<a class="nav-link" href="{{url_for('login')}}">Log in</a><a class="btn btn-sm btn-coffee" href="{{url_for('register')}}">Join the club</a>{% endif %}</div></div></div></nav><main>{% with messages=get_flashed_messages(with_categories=true) %}{% if messages %}<div class="container flash-stack">{% for category,message in messages %}<div class="alert alert-{{category}} alert-dismissible fade show">{{message}}<button class="btn-close" data-bs-dismiss="alert"></button></div>{% endfor %}</div>{% endif %}{% endwith %}{% block content %}{% endblock %}</main><footer><div class="container d-flex flex-wrap justify-content-between gap-3"><div><a class="navbar-brand" href="{{url_for('home')}}">☕ brewdar</a><p class="small mt-2 mb-0">Find Your Vibe. Discover Your Café.</p></div><div class="d-flex gap-4 small align-items-center"><a href="{{url_for('about')}}">About</a><a href="{{url_for('contact')}}">Contact</a><a href="{{url_for('compare')}}">Compare</a><a href="{{url_for('admin_login')}}">Admin</a></div><small>© 2026 Brewdar</small></div></footer><script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script><script src="{{url_for('static',filename='app.js')}}"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Brewdar{% endblock %} · Find Your Vibe</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static',filename='discover.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='theme.css') }}">
+</head>
+<body class="{% if request.endpoint in ['login','register'] %}auth-page{% elif request.endpoint == 'home' %}customer-page{% elif request.endpoint == 'owner_dashboard' %}owner-page{% endif %}">
+{% if request.endpoint in ['login', 'register'] %}
+<nav class="navbar navbar-expand-lg navbar-light sticky-top"><div class="container">
+  <a class="navbar-brand brand-wordmark" href="{{url_for('home')}}">brewdar</a>
+  <button class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#nav" aria-label="Toggle navigation"><span class="navbar-toggler-icon"></span></button>
+  <div class="collapse navbar-collapse" id="nav">
+    <ul class="navbar-nav mx-auto"><li><a class="nav-link" href="{{url_for('cafes')}}">Cafés</a></li><li><a class="nav-link" href="{{url_for('discover')}}">Discover</a></li><li><a class="nav-link" href="{{url_for('recommendations')}}">For you</a></li><li><a class="nav-link" href="{{url_for('offers')}}">Offers</a></li><li><a class="nav-link" href="{{url_for('events')}}">What's on</a></li><li><a class="nav-link" href="{{url_for('about')}}">Our story</a></li></ul>
+    <div class="d-flex gap-2 align-items-center">
+      {% if current_user and current_user.role=='admin' %}<a class="btn btn-sm btn-outline-coffee" href="{{url_for('admin_cafe_form')}}">Add café</a>{% elif current_user and current_user.role=='owner' %}<a class="btn btn-sm btn-outline-coffee" href="{{url_for('owner_new_cafe')}}">Add café</a>{% endif %}
+      {% if current_user %}<a class="nav-link notification-link" href="{{url_for('notifications')}}" aria-label="Notifications"><i class="fa-regular fa-bell"></i>{% if unread_notifications_count() %}<span>{{unread_notifications_count()}}</span>{% endif %}</a>
+        {% if current_user.role=='owner' %}<a class="btn btn-sm btn-outline-coffee" href="{{url_for('owner_dashboard')}}">Dashboard</a>{% elif current_user.role=='admin' %}<a class="btn btn-sm btn-outline-coffee" href="{{url_for('admin_dashboard')}}">Admin</a>{% else %}<a class="nav-link" href="{{url_for('favourites')}}"><i class="fa-regular fa-heart"></i></a>{% endif %}
+        <a class="btn btn-sm btn-coffee" href="{{url_for('profile')}}">{{current_user.username}}</a><form method="post" action="{{url_for('logout')}}" class="signout-form">{{csrf_field()}}<button class="nav-link btn btn-link" type="submit">Sign out</button></form>
+      {% else %}<a class="nav-link" href="{{url_for('login')}}">Log in</a><a class="btn btn-sm btn-coffee" href="{{url_for('register')}}">Join the club</a>{% endif %}
+    </div>
+  </div>
+</div></nav>
+{% endif %}
+{% if request.endpoint in ['login', 'register'] %}
+<main>{% with messages=get_flashed_messages(with_categories=true) %}{% if messages %}<div class="container flash-stack">{% for category,message in messages %}<div class="alert alert-{{category}} alert-dismissible fade show">{{message}}<button class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button></div>{% endfor %}</div>{% endif %}{% endwith %}
+{% else %}
+<div class="app-shell">
+  <button class="sidebar-backdrop" type="button" aria-label="Close navigation"></button>
+  <div class="mobile-shell-bar"><button class="sidebar-toggle" type="button" aria-label="Open navigation" aria-expanded="false"><i class="fa-solid fa-bars" aria-hidden="true"></i></button><a class="brand-wordmark" href="{{url_for('home')}}">brewdar</a></div>
+  <aside class="app-sidebar" aria-label="Brewdar navigation">
+    <a class="sidebar-brand brand-wordmark" href="{{url_for('home')}}">brewdar<span>Find your café rhythm</span></a>
+    {% if current_user and current_user.role == 'owner' %}
+    <span class="sidebar-label">PARTNER STUDIO</span>
+    <nav class="app-primary-nav" aria-label="Owner navigation">
+      <a class="{% if request.endpoint == 'owner_dashboard' %}active{% endif %}" href="{{url_for('owner_dashboard')}}"><i class="fa-solid fa-chart-line"></i><span>Dashboard</span></a>
+      <a class="{% if owner_section == 'cafes' %}active{% endif %}" href="{{url_for('owner_workspace',section='cafes')}}"><i class="fa-solid fa-store"></i><span>My cafés</span></a>
+      <a class="{% if owner_section == 'information' %}active{% endif %}" href="{{url_for('owner_workspace',section='information')}}"><i class="fa-solid fa-pen-to-square"></i><span>Café information</span></a>
+      <a class="{% if owner_section == 'menu' %}active{% endif %}" href="{{url_for('owner_workspace',section='menu')}}"><i class="fa-solid fa-utensils"></i><span>Menu management</span></a>
+      <a class="{% if owner_section == 'photos' %}active{% endif %}" href="{{url_for('owner_workspace',section='photos')}}"><i class="fa-regular fa-images"></i><span>Photos & gallery</span></a>
+      <a class="{% if owner_section == 'offers' %}active{% endif %}" href="{{url_for('owner_workspace',section='offers')}}"><i class="fa-solid fa-ticket"></i><span>Offers</span></a>
+      <a class="{% if owner_section == 'events' %}active{% endif %}" href="{{url_for('owner_workspace',section='events')}}"><i class="fa-regular fa-calendar"></i><span>Events</span></a>
+      <a class="{% if owner_section == 'bookings' %}active{% endif %}" href="{{url_for('owner_workspace',section='bookings')}}"><i class="fa-regular fa-calendar-check"></i><span>Bookings</span></a>
+      <a class="{% if owner_section == 'reviews' %}active{% endif %}" href="{{url_for('owner_workspace',section='reviews')}}"><i class="fa-regular fa-star"></i><span>Reviews & feedback</span></a>
+      <a class="{% if owner_section == 'analytics' %}active{% endif %}" href="{{url_for('owner_workspace',section='analytics')}}"><i class="fa-solid fa-chart-column"></i><span>Analytics</span></a>
+      <a class="{% if request.endpoint == 'profile' %}active{% endif %}" href="{{url_for('profile')}}"><i class="fa-regular fa-user"></i><span>Account settings</span></a>
+    </nav>
+    {% elif current_user and current_user.role == 'admin' %}
+    <span class="sidebar-label">ADMINISTRATION</span>
+    <nav class="app-primary-nav" aria-label="Administrator navigation">
+      <a class="{% if request.endpoint == 'admin_dashboard' %}active{% endif %}" href="{{url_for('admin_dashboard')}}"><i class="fa-solid fa-gauge-high"></i><span>Overview</span></a>
+      <a class="{% if request.endpoint in ['admin_cafes','admin_cafe_form'] %}active{% endif %}" href="{{url_for('admin_cafes')}}"><i class="fa-solid fa-store"></i><span>Café directory</span></a>
+      <a class="{% if request.endpoint == 'admin_claims' %}active{% endif %}" href="{{url_for('admin_claims')}}"><i class="fa-solid fa-shield-halved"></i><span>Claims</span></a>
+      <a class="{% if request.endpoint == 'admin_moderation' %}active{% endif %}" href="{{url_for('admin_moderation')}}"><i class="fa-solid fa-list-check"></i><span>Moderation</span></a>
+      <a class="{% if request.endpoint == 'admin_activity' %}active{% endif %}" href="{{url_for('admin_activity')}}"><i class="fa-solid fa-clock-rotate-left"></i><span>Activity</span></a>
+      <a class="{% if request.endpoint == 'admin_contacts' %}active{% endif %}" href="{{url_for('admin_contacts')}}"><i class="fa-regular fa-envelope"></i><span>Contact inbox</span></a>
+      <a class="{% if request.endpoint == 'admin_accounts' %}active{% endif %}" href="{{url_for('admin_accounts')}}"><i class="fa-solid fa-users"></i><span>Accounts</span></a>
+    </nav>
+    {% else %}
+    <span class="sidebar-label">YOUR KOTA GUIDE</span>
+    <nav class="app-primary-nav" aria-label="Customer navigation">
+      <a class="{% if request.endpoint == 'home' %}active{% endif %}" href="{{url_for('home')}}" {% if request.endpoint == 'home' %}aria-current="page"{% endif %}><i class="fa-solid fa-house"></i><span>Home</span></a>
+      <a class="{% if request.endpoint in ['cafes', 'cafe_detail', 'claim_cafe'] %}active{% endif %}" href="{{url_for('cafes')}}" {% if request.endpoint == 'cafes' %}aria-current="page"{% endif %}><i class="fa-solid fa-magnifying-glass"></i><span>Explore cafés</span></a>
+      <a class="{% if request.endpoint == 'offers' %}active{% endif %}" href="{{url_for('offers')}}" {% if request.endpoint == 'offers' %}aria-current="page"{% endif %}><i class="fa-solid fa-ticket"></i><span>Offers</span></a>
+      <a class="{% if request.endpoint == 'events' %}active{% endif %}" href="{{url_for('events')}}" {% if request.endpoint == 'events' %}aria-current="page"{% endif %}><i class="fa-regular fa-calendar"></i><span>Events</span></a>
+      <a class="{% if request.endpoint == 'bookings' %}active{% endif %}" href="{{url_for('bookings')}}" {% if request.endpoint == 'bookings' %}aria-current="page"{% endif %}><i class="fa-regular fa-calendar-check"></i><span>Bookings</span></a>
+      <a class="{% if request.endpoint == 'favourites' %}active{% endif %}" href="{{url_for('favourites')}}" {% if request.endpoint == 'favourites' %}aria-current="page"{% endif %}><i class="fa-regular fa-heart"></i><span>Favorites</span></a>
+      <a class="{% if request.endpoint == 'compare' %}active{% endif %}" href="{{url_for('compare')}}" {% if request.endpoint == 'compare' %}aria-current="page"{% endif %}><i class="fa-solid fa-scale-balanced"></i><span>Compare</span></a>
+    </nav>
+    {% endif %}
+    <div class="sidebar-utilities">
+      {% if current_user %}
+        {% if current_user.role == 'owner' %}<a class="sidebar-utility" href="{{url_for('owner_onboarding')}}"><i class="fa-solid fa-plus"></i><span>Find or add a café</span></a>{% elif current_user.role == 'admin' and request.endpoint != 'admin_dashboard' %}<a class="sidebar-utility" href="{{url_for('admin_cafe_form')}}"><i class="fa-solid fa-plus"></i><span>Add café record</span></a>{% endif %}
+        <a class="sidebar-utility {% if request.endpoint == 'profile' %}active{% endif %}" href="{{url_for('profile')}}"><i class="fa-regular fa-user"></i><span>{{current_user.username}} · Profile</span></a>
+        <a class="sidebar-utility {% if request.endpoint == 'notifications' %}active{% endif %}" href="{{url_for('notifications')}}"><i class="fa-regular fa-bell"></i><span>Notifications</span>{% if unread_notifications_count() %}<b>{{unread_notifications_count()}}</b>{% endif %}</a>
+        <form method="post" action="{{url_for('logout')}}" class="sidebar-logout">{{csrf_field()}}<button type="submit"><i class="fa-solid fa-arrow-right-from-bracket"></i><span>Sign out</span></button></form>
+      {% else %}
+        <a class="sidebar-utility" href="{{url_for('login')}}"><i class="fa-solid fa-arrow-right-to-bracket"></i><span>Log in</span></a>
+        <a class="sidebar-join" href="{{url_for('register')}}">Join Brewdar <i class="fa-solid fa-arrow-right"></i></a>
+      {% endif %}
+    </div>
+  </aside>
+  <div class="app-content">
+    <main>{% with messages=get_flashed_messages(with_categories=true) %}{% if messages %}<div class="container flash-stack">{% for category,message in messages %}<div class="alert alert-{{category}} alert-dismissible fade show">{{message}}<button class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button></div>{% endfor %}</div>{% endif %}{% endwith %}
+{% endif %}
+{% block content %}{% endblock %}
+{% if request.endpoint in ['login', 'register'] %}</main><footer><div class="container d-flex flex-wrap justify-content-between gap-3"><div><a class="navbar-brand brand-wordmark" href="{{url_for('home')}}">brewdar</a><p class="small mt-2 mb-0">Find Your Vibe. Discover Your Café.</p></div><div class="d-flex gap-4 small align-items-center"><a href="{{url_for('about')}}">About</a><a href="{{url_for('contact')}}">Contact</a><a href="{{url_for('compare')}}">Compare</a></div><small>© 2026 Brewdar</small></div></footer>{% else %}</main><footer><div class="container d-flex flex-wrap justify-content-between gap-3"><div><a class="navbar-brand brand-wordmark" href="{{url_for('home')}}">brewdar</a><p class="small mt-2 mb-0">Find Your Vibe. Discover Your Café.</p></div><div class="d-flex gap-4 small align-items-center"><a href="{{url_for('about')}}">About</a><a href="{{url_for('contact')}}">Contact</a></div><small>© 2026 Brewdar</small></div></footer></div></div>{% endif %}
+{% if request.endpoint not in ['login', 'register'] %}<dialog class="owner-confirm-dialog" id="action-confirm" aria-labelledby="action-confirm-title"><form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form><h2 id="action-confirm-title">Please confirm</h2><p id="action-confirm-message">Are you sure you want to continue?</p><div class="owner-confirm-dialog-actions"><button class="btn btn-outline-coffee" type="button" data-confirm-cancel>Go back</button><button class="btn btn-coffee" type="button" data-confirm-accept>Continue</button></div></dialog>{% endif %}
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script><script src="{{url_for('static',filename='app.js')}}"></script><script src="{{url_for('static',filename='auth.js')}}"></script>
+</body></html>

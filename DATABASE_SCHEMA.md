@@ -1,69 +1,31 @@
-# Brewdar MySQL schema
+# Brewdar database schema
 
-`brewdar_db` is initialized from the shared SQLAlchemy models in `models.py` using the MySQL Connector/Python driver. Café discovery reuses the project's existing `cafe` table instead of creating a second café directory table. Table names below are the actual model table names.
+Production uses MySQL 8.0 through SQLAlchemy and MySQL Connector/Python. Flask-Migrate/Alembic revisions live in `migrations/alembic/`. `cafe` is the canonical directory table; claiming a café assigns its nullable `owner_id` and updates its claim/verification state. No parallel public-directory table is used.
 
-## Café discovery data
+## Accounts and directory
 
-### `cafe` — canonical shared café record
+- `user`: username, unique email, password hash, role (`student`, `owner`, `admin`), creation time.
+- `cafe`: nullable owner FK; name, address, locality, description, vibe, budget, average cost for two, facilities, legacy and current hours fields, contact, cuisine, price range, map/site/Instagram URLs, optional rating and attribution, information/verification sources, menu note, claim and approval states, active state, and timestamps. Indexes cover public filters, owner, status, and name.
+- `cafe_photo`: café FK, local or external image URL, source attribution, and main-image flag.
+- `menu_category`: café FK and category name.
+- `menu_item`: category FK, item name, price, optional description/image.
+- `cafe_claims`: café and claimant FKs, verification details, optional evidence link and private evidence file reference, pending/under-review/info-required/approved/rejected state, unique nullable active café key, admin note, submission/review timestamps. Private documents are stored under ignored `instance/private_claim_evidence/` and streamed only through an admin-authorized route.
+- `favourite`: user and café FKs with a unique pair.
+- `review`: user/café FKs, 1–5 rating, text, moderation state, optional owner response and response timestamp. Only approved reviews are public. Only the verified café owner can respond. Directory ratings sourced from third parties are not overwritten by reviews.
 
-| Column | Purpose |
-| --- | --- |
-| `id` | Primary key |
-| `owner_id` | Optional owner account; references `user.id` |
-| `name` | Café name |
-| `locality` | City, neighborhood, or locality |
-| `address` | Street address |
-| `description` | Public description |
-| `vibe` | Vibe or visit style |
-| `budget_range` | Legacy-compatible budget label |
-| `avg_cost` | Average cost for two, in INR |
-| `facilities` | Comma-separated features such as Wi-Fi or outdoor seating |
-| `approval_status` | Admin approval state |
-| `open_hours` | Legacy opening-hours field |
-| `rating` | Optional rating |
-| `contact` | Optional phone or contact detail |
-| `opening_hours` | Public opening-hours detail |
-| `cuisine` | Cuisine summary |
-| `price_range` | Display price range |
-| `maps_url` | Optional map link |
-| `website_url` | Optional website link |
-| `instagram_url` | Optional social link |
-| `rating_source` | Rating attribution |
-| `info_source` | Data provenance; seeded fiction uses `demo_seed_fictional` |
-| `verification_source_url` | Optional source record |
-| `verified_date` | Date information was checked |
-| `menu_info` | Optional free-text menu note |
-| `claim_status` | Claim workflow state |
-| `verification_status` | Owner verification state |
-| `is_active` | Whether the listing is visible |
-| `created_at` | Record creation time |
-| `updated_at` | Last record update time |
+## Engagement and moderation
 
-Indexes support common name, locality, vibe, budget, feature, cuisine, price-range, active-state, owner, and claim lookups.
+- `booking`: student/café FKs, date/time, party size, note, pending/confirmed/rejected/cancelled/completed status, timestamps.
+- `notification`: user FK, type/title/body, optional internal link, read and creation timestamps.
+- `cafe_view`: café FK, nullable viewer FK, visit timestamp; backs owner view analytics.
+- `offer`, `event`: café FK and content/date fields with approval status. Owner submissions are pending until admin moderation.
+- `contact_message`: optional user FK, sender name/email/message, open/resolved status and timestamps; submissions are visible to admins only.
+- `activity_log`: nullable actor FK, action, entity identifier/type, optional JSON detail and timestamp.
+- `menu_import`: café/owner FKs, uploaded filename, review/published/failed status, extracted OCR text and timestamps. The original uploaded file is not retained.
+- `menu_import_item`: import FK, OCR source line, editable candidate name/category/price, confidence and manual-review flag. Rows only enter the active menu after owner confirmation and publish.
 
-The form field “city” maps to the existing `locality` column, “category” maps to `cuisine`, “features” maps to `facilities`, and the Google Maps URL maps to `maps_url`. This keeps the existing café record reusable by the other Brewdar modules.
+## Migration notes
 
-### `cafe_photo` — café images
+`0001_brewdar_schema` establishes missing metadata tables and runs the compatibility migration for older directory schemas. `0002_contact_inbox` adds the database-backed contact inbox. `0003_owner_review_responses` adds owner replies to reviews. `0004_claim_review_statuses` adds staged claim review states. `0005_private_claim_evidence` adds the private evidence file reference. Upgrades are additive/idempotent where possible. The baseline downgrade intentionally refuses destructive rollback; back up MySQL before applying changes and use a reviewed forward migration for future schema edits.
 
-`id` (primary key), `cafe_id` (foreign key to `cafe.id`), `image_url`, optional `source_url`, and `is_main`. Multiple photos per café are supported; the row with `is_main=1` is the cover. Uploaded files are stored under `static/uploads/cafes/<cafe_id>/`, while MySQL stores paths relative to Flask's static directory. External image URLs from existing imports remain supported.
-
-### `menu_category` — menu grouping
-
-`id` (primary key), `cafe_id` (foreign key to `cafe.id`), and `category_name`. A composite index supports category lookup by café.
-
-### `menu_item` — menu entries
-
-`id` (primary key), `category_id` (foreign key to `menu_category.id`), `item_name`, `price` (INR), optional `description`, and optional `image_url`. Café ownership follows `menu_item → menu_category → cafe`.
-
-## Other shared application tables
-
-| Table | Columns |
-| --- | --- |
-| `user` | `id` (PK), `username`, `email` (unique), `password_hash`, `role`, `created_at` |
-| `cafe_claims` | `id` (PK), `cafe_id` (FK), `claimant_id` (FK to `user.id`), `verification_details`, `evidence_url`, `status`, `active_cafe_id` (unique nullable key for one active claim per café), `admin_note`, `created_at`, `reviewed_at` |
-| `favourite` | `id` (PK), `user_id` (FK), `cafe_id` (FK); unique pair on user and café |
-| `offer` | `id` (PK), `cafe_id` (FK), `title`, `description`, `discount_details`, `valid_until` |
-| `event` | `id` (PK), `cafe_id` (FK), `title`, `description`, `event_date` |
-| `review` | `id` (PK), `cafe_id` (FK), `user_id` (FK), `rating`, `body`, `created_at` |
-
-The model constraints and relationships are defined in `models.py`. `init_db.py` creates the full shared schema and applies idempotent MySQL upgrades before seeding demo records.
+For migration from an existing SQLite file, use `scripts/migrate_sqlite_to_mysql.py` against an empty target schema. It preserves existing tables/columns and refuses any non-empty target. The source remains unchanged. CSV imports are separate, idempotent for matching café identities, and never overwrite an existing café record.

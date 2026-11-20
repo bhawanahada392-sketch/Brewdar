@@ -4,7 +4,7 @@
 <section class="auth-wrap"><div class="auth-card wide">
   <span class="eyebrow">ADMIN DIRECTORY MANAGEMENT</span>
   <h1>{{ 'Edit café record.' if cafe else 'Add café record.' }}</h1>
-  <form method="post" enctype="multipart/form-data">
+  <form method="post" enctype="multipart/form-data">{{ csrf_field() }}
     <input type="hidden" name="cafe_form_csrf" value="{{ cafe_form_csrf_token() }}">
     <div class="form-grid">
       <div><label>Café name *</label><input class="form-control" name="name" maxlength="140" required value="{{ cafe.name if cafe else '' }}"></div>

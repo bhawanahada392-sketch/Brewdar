@@ -18,6 +18,8 @@ class User(db.Model):
     cafes = db.relationship("Cafe", back_populates="owner", passive_deletes=True)
     favourites = db.relationship("Favourite", back_populates="user", cascade="all, delete-orphan")
     cafe_claims = db.relationship("CafeClaim", back_populates="claimant", cascade="all, delete-orphan")
+    bookings = db.relationship("Booking", back_populates="user", cascade="all, delete-orphan")
+    notifications = db.relationship("Notification", back_populates="user", cascade="all, delete-orphan")
 
 
 class Cafe(db.Model):
@@ -68,6 +70,9 @@ class Cafe(db.Model):
     events = db.relationship("Event", back_populates="cafe", cascade="all, delete-orphan")
     reviews = db.relationship("Review", back_populates="cafe", cascade="all, delete-orphan")
     claims = db.relationship("CafeClaim", back_populates="cafe", cascade="all, delete-orphan")
+    bookings = db.relationship("Booking", back_populates="cafe", cascade="all, delete-orphan")
+    views = db.relationship("CafeView", back_populates="cafe", cascade="all, delete-orphan")
+    menu_imports = db.relationship("MenuImport", back_populates="cafe", cascade="all, delete-orphan")
 
     @property
     def facility_list(self):
@@ -89,6 +94,7 @@ class CafeClaim(db.Model):
     claimant_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
     verification_details = db.Column(db.Text, nullable=False)
     evidence_url = db.Column(db.String(500), nullable=True)
+    evidence_path = db.Column(db.String(80), nullable=True)
     status = db.Column(db.String(20), nullable=False, default="pending", index=True)
     active_cafe_id = db.Column(db.Integer, nullable=True)
     admin_note = db.Column(db.Text, nullable=True)
@@ -97,7 +103,7 @@ class CafeClaim(db.Model):
     cafe = db.relationship("Cafe", back_populates="claims")
     claimant = db.relationship("User", back_populates="cafe_claims")
     __table_args__ = (
-        db.CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_cafe_claim_request_status"),
+        db.CheckConstraint("status IN ('pending', 'under_review', 'info_required', 'approved', 'rejected')", name="ck_cafe_claim_request_status"),
         db.Index("uq_cafe_claim_active_cafe", "active_cafe_id", unique=True),
     )
 
@@ -146,6 +152,7 @@ class Offer(db.Model):
     description = db.Column(db.Text, default="")
     discount_details = db.Column(db.String(180), default="")
     valid_until = db.Column(db.Date)
+    approval_status = db.Column(db.String(20), nullable=False, default="approved", index=True)
     cafe = db.relationship("Cafe", back_populates="offers")
 
 
@@ -155,15 +162,122 @@ class Event(db.Model):
     title = db.Column(db.String(140), nullable=False)
     description = db.Column(db.Text, default="")
     event_date = db.Column(db.Date)
+    approval_status = db.Column(db.String(20), nullable=False, default="approved", index=True)
     cafe = db.relationship("Cafe", back_populates="events")
 
 
 class Review(db.Model):
+    __table_args__ = (
+        db.CheckConstraint("rating BETWEEN 1 AND 5", name="ck_review_rating_range"),
+        db.CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_review_status"),
+    )
     id = db.Column(db.Integer, primary_key=True)
     cafe_id = db.Column(db.Integer, db.ForeignKey("cafe.id"), nullable=False)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
     rating = db.Column(db.Integer, nullable=False)
     body = db.Column(db.Text, default="")
+    status = db.Column(db.String(20), nullable=False, default="pending", index=True)
+    owner_response = db.Column(db.Text, nullable=True)
+    responded_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
     cafe = db.relationship("Cafe", back_populates="reviews")
+    user = db.relationship("User")
+
+
+class Booking(db.Model):
+    __table_args__ = (
+        db.CheckConstraint("status IN ('pending', 'confirmed', 'rejected', 'cancelled', 'completed')", name="ck_booking_status"),
+        db.CheckConstraint("party_size BETWEEN 1 AND 20", name="ck_booking_party_size"),
+        db.Index("ix_booking_cafe_date", "cafe_id", "booking_date"),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    cafe_id = db.Column(db.Integer, db.ForeignKey("cafe.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    booking_date = db.Column(db.Date, nullable=False, index=True)
+    booking_time = db.Column(db.Time, nullable=False)
+    party_size = db.Column(db.Integer, nullable=False, default=2)
+    note = db.Column(db.String(500), nullable=True)
+    status = db.Column(db.String(20), nullable=False, default="pending", index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+    cafe = db.relationship("Cafe", back_populates="bookings")
+    user = db.relationship("User", back_populates="bookings")
+
+
+class Notification(db.Model):
+    __table_args__ = (db.Index("ix_notification_user_read", "user_id", "read_at"),)
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = db.Column(db.String(40), nullable=False)
+    title = db.Column(db.String(160), nullable=False)
+    body = db.Column(db.String(500), nullable=False)
+    link_url = db.Column(db.String(300), nullable=True)
+    read_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    user = db.relationship("User", back_populates="notifications")
+
+
+class CafeView(db.Model):
+    __table_args__ = (db.Index("ix_cafe_view_cafe_time", "cafe_id", "viewed_at"),)
+    id = db.Column(db.Integer, primary_key=True)
+    cafe_id = db.Column(db.Integer, db.ForeignKey("cafe.id", ondelete="CASCADE"), nullable=False, index=True)
+    viewer_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"), nullable=True, index=True)
+    viewed_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+    cafe = db.relationship("Cafe", back_populates="views")
+
+
+class ActivityLog(db.Model):
+    __table_args__ = (db.Index("ix_activity_created", "created_at"),)
+    id = db.Column(db.Integer, primary_key=True)
+    actor_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"), nullable=True, index=True)
+    action = db.Column(db.String(80), nullable=False)
+    entity_type = db.Column(db.String(40), nullable=False)
+    entity_id = db.Column(db.Integer, nullable=True)
+    details = db.Column(db.JSON, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    actor = db.relationship("User")
+
+
+class MenuImport(db.Model):
+    __table_args__ = (db.CheckConstraint("status IN ('review', 'published', 'failed')", name="ck_menu_import_status"),)
+    id = db.Column(db.Integer, primary_key=True)
+    cafe_id = db.Column(db.Integer, db.ForeignKey("cafe.id", ondelete="CASCADE"), nullable=False, index=True)
+    owner_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_filename = db.Column(db.String(255), nullable=False)
+    status = db.Column(db.String(20), nullable=False, default="review", index=True)
+    extracted_text = db.Column(db.Text, nullable=True)
+    error_message = db.Column(db.String(500), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    published_at = db.Column(db.DateTime, nullable=True)
+    cafe = db.relationship("Cafe", back_populates="menu_imports")
+    owner = db.relationship("User")
+    items = db.relationship("MenuImportItem", back_populates="menu_import", cascade="all, delete-orphan", order_by="MenuImportItem.id")
+
+
+class MenuImportItem(db.Model):
+    __table_args__ = (
+        db.CheckConstraint("confidence >= 0 AND confidence <= 100", name="ck_menu_import_item_confidence"),
+        db.Index("ix_menu_import_item_review", "menu_import_id", "needs_review"),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    menu_import_id = db.Column(db.Integer, db.ForeignKey("menu_import.id", ondelete="CASCADE"), nullable=False, index=True)
+    raw_text = db.Column(db.String(1000), nullable=False)
+    item_name = db.Column(db.String(120), nullable=True)
+    category_name = db.Column(db.String(100), nullable=True)
+    price = db.Column(db.Integer, nullable=True)
+    confidence = db.Column(db.Float, nullable=False, default=0)
+    needs_review = db.Column(db.Boolean, nullable=False, default=True)
+    menu_import = db.relationship("MenuImport", back_populates="items")
+
+
+class ContactMessage(db.Model):
+    __table_args__ = (db.Index("ix_contact_message_status_created", "status", "created_at"),)
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"), nullable=True, index=True)
+    name = db.Column(db.String(120), nullable=False)
+    email = db.Column(db.String(160), nullable=False)
+    message = db.Column(db.Text, nullable=False)
+    status = db.Column(db.String(20), nullable=False, default="open", index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    resolved_at = db.Column(db.DateTime, nullable=True)
     user = db.relationship("User")

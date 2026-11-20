@@ -1,0 +1,8 @@
+<section class="editorial-hero editorial-hero--{{hero_key}}" {% if hero_image is defined and hero_image %}style="--editorial-hero-image: url('{{hero_image}}');"{% endif %} aria-labelledby="customer-page-title">
+  <div class="editorial-hero-copy">
+    <span class="editorial-hero-kicker">{{hero_kicker}}</span>
+    <h1 id="customer-page-title">{{hero_title}}</h1>
+    <p>{{hero_subtitle}}</p>
+    {% if hero_key == 'explore' %}<a class="editorial-hero-link" href="#cafe-directory">Browse the directory <i class="fa-solid fa-arrow-down"></i></a>{% endif %}
+  </div>
+</section>

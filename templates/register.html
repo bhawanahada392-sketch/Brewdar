@@ -1,1 +1,26 @@
-{% extends 'base.html' %}{% block title %}Join Brewdar{% endblock %}{% block content %}<section class="auth-wrap"><div class="auth-card"><span class="eyebrow">A BETTER KIND OF COFFEE RUN</span><h1>Come on in.</h1><p class="muted">Make an account and save the places you love.</p><form method="post"><label>Your name</label><input class="form-control" name="username" required><label>Email</label><input class="form-control" name="email" type="email" required><label>Password <small>(8+ characters)</small></label><input class="form-control" name="password" type="password" minlength="8" required><label>I’m here as</label><select class="form-select" name="role"><option value="student" {% if request.args.get('role')!='owner' %}selected{% endif %}>A café explorer</option><option value="owner" {% if request.args.get('role')=='owner' %}selected{% endif %}>A café owner</option></select><button class="btn btn-coffee w-100 mt-4">Create my account</button></form><p class="mt-4">Already one of us? <a href="{{url_for('login',next=request.args.get('next',''))}}">Log in</a></p></div></section>{% endblock %}
+{% extends 'base.html' %}{% block title %}Create your Brewdar account{% endblock %}{% block content %}
+{% set owner_signup = request.args.get('role') == 'owner' %}
+<section class="auth-split" data-spotlight-root>
+  <div class="auth-visual spotlight-surface" aria-hidden="true"></div>
+  <div class="spotlight-veil" aria-hidden="true"></div>
+  <div class="auth-visual-copy">
+    <a class="auth-brand brand-wordmark" href="{{url_for('login')}}">brewdar</a>
+    <span class="auth-tagline">FIND YOUR VIBE. DISCOVER YOUR CAFÉ.</span>
+    <h1>Your next<br>favourite spot.</h1><p>Explore local cafés, save your favourites, and make a little plan.</p>
+    <div class="auth-location"><i class="fa-solid fa-location-dot"></i> KOTA, RAJASTHAN</div>
+  </div>
+  <div class="auth-panel"><div class="auth-form">
+    <span class="eyebrow">{% if owner_signup %}KOTA CAFÉ PARTNER{% else %}A BETTER KIND OF COFFEE RUN{% endif %}</span>
+    <h1>{% if owner_signup %}Partner with Brewdar{% else %}Welcome to Brewdar!{% endif %}</h1>
+    <p class="muted">{% if owner_signup %}Create your owner account to submit or claim a café.{% else %}Create an account and find places worth coming back to.{% endif %}</p>
+    <form method="post">{{csrf_field()}}<input type="hidden" name="role" value="{{'owner' if owner_signup else 'student'}}">
+      <label for="username">Full name</label><div class="auth-input-wrap"><i class="fa-regular fa-user"></i><input class="form-control" id="username" name="username" autocomplete="name" maxlength="80" placeholder="Your name" required></div>
+      <label for="email">Email address</label><div class="auth-input-wrap"><i class="fa-regular fa-envelope"></i><input class="form-control" id="email" name="email" type="email" autocomplete="email" maxlength="160" placeholder="you@example.com" required></div>
+      <label for="password">Password <small>(12 or more characters)</small></label><div class="password-wrap auth-input-wrap"><i class="fa-solid fa-lock"></i><input class="form-control" id="password" name="password" type="password" minlength="12" autocomplete="new-password" placeholder="Create a password" required><button class="password-toggle" type="button" data-toggle-password="password" aria-label="Show password"><i class="fa-regular fa-eye"></i></button></div>
+      <label for="confirm-password">Confirm password</label><div class="password-wrap auth-input-wrap"><i class="fa-solid fa-lock"></i><input class="form-control" id="confirm-password" name="confirm_password" type="password" minlength="12" autocomplete="new-password" placeholder="Enter it again" required><button class="password-toggle" type="button" data-toggle-password="confirm-password" aria-label="Show password"><i class="fa-regular fa-eye"></i></button></div>
+      <button class="btn btn-coffee w-100 auth-submit" type="submit">Create account <i class="fa-solid fa-arrow-right ms-2"></i></button>
+    </form>
+    {% if not owner_signup %}<div class="auth-divider"><span>CAFÉ OWNER?</span></div><a class="auth-partner-link" href="{{url_for('register',role='owner')}}"><i class="fa-solid fa-handshake-angle" aria-hidden="true"></i><span><b>Partner with Brewdar</b><small>Register your café and grow your business.</small></span><i class="fa-solid fa-arrow-right ms-auto" aria-hidden="true"></i></a>{% endif %}
+    <p class="auth-bottom-link">Already have an account? <a href="{{url_for('login',next=request.args.get('next',''))}}">Log in</a></p>
+  </div></div>
+</section>{% endblock %}

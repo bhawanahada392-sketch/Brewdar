@@ -20,7 +20,7 @@ class DatabaseConnectionError(RuntimeError):
 def mysql_config(include_database=True):
     config = {
         "host": os.environ.get("MYSQL_HOST", "localhost"),
-        "user": os.environ.get("MYSQL_USER", "root"),
+        "user": os.environ.get("MYSQL_USER", "brewdar_app"),
         "password": os.environ.get("MYSQL_PASSWORD", ""),
         "port": int(os.environ.get("MYSQL_PORT", "3306")),
         "charset": "utf8mb4",

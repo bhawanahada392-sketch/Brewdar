@@ -1,1 +1,11 @@
-{% extends 'base.html' %}{% block title %}Your profile{% endblock %}{% block content %}<section class="auth-wrap"><div class="auth-card"><span class="eyebrow">YOUR BREWDAR ACCOUNT</span><h1>Hey, {{user.username}}.</h1><p class="muted">{{user.email}} · {{user.role|title}}</p><form method="post"><label>Display name</label><input class="form-control" name="username" value="{{user.username}}" required><button class="btn btn-coffee mt-3">Save changes</button></form></div></section>{% endblock %}
+{% extends 'base.html' %}
+{% block title %}Your profile{% endblock %}
+{% block content %}
+<section class="container section account-page">
+  <div class="account-heading"><span class="eyebrow">YOUR BREWDAR ACCOUNT</span><h1>Hey, {{ user.username }}.</h1><p>Keep your account details up to date.</p></div>
+  <div class="account-card">
+    <p class="account-email">{{ user.email }} <span>·</span> {{ user.role|title }}</p>
+    <form method="post">{{ csrf_field() }}<label for="profile-name">Display name</label><input id="profile-name" class="form-control" name="username" value="{{ user.username }}" required maxlength="80"><button class="btn btn-coffee mt-3">Save changes</button></form>
+  </div>
+</section>
+{% endblock %}

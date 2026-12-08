@@ -22,7 +22,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 from models import (db, User, Cafe, CafeClaim, CafePhoto, MenuCategory, MenuItem, Favourite,
                     Offer, Event, Review, Notification, Booking, CafeView, ActivityLog,
-                    MenuImport, MenuImportItem, ContactMessage, utcnow)
+                    MenuImport, MenuImportItem, ContactMessage, CafePhotoCandidate, utcnow)
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
@@ -498,7 +498,7 @@ def serialize_cafe(cafe, include_menu=False):
         "features": cafe.facility_list,
         "opening_hours": cafe.display_hours,
         "contact": cafe.contact,
-        "image": cafe_photo_src(cafe.photos[0]) if cafe.photos else None,
+        "image": cafe_photo_src(cafe.approved_photos[0]) if cafe.approved_photos else None,
     }
     if include_menu:
         data["menu"] = [serialize_menu_item(item) for category in cafe.categories for item in category.items]
@@ -722,6 +722,9 @@ def claim_cafe(cafe_id):
             evidence_path = save_claim_evidence(request.files.get("evidence_file"))
         except ValueError as exc:
             flash(str(exc), "danger")
+            return render_template("claim_cafe.html", cafe=cafe), 400
+        if not evidence_url and not evidence_path:
+            flash("Provide an evidence link or upload a supporting document for admin review.", "danger")
             return render_template("claim_cafe.html", cafe=cafe), 400
         claim = CafeClaim(cafe_id=cafe.id, active_cafe_id=cafe.id, claimant_id=user.id, verification_details=details,
                           evidence_url=evidence_url, evidence_path=evidence_path)
@@ -981,21 +984,55 @@ def owner_new_cafe():
         if missing:
             flash("Please provide the café's " + ", ".join(missing) + " before submitting.", "danger")
             return render_template("owner_cafe_form.html", cafe=None), 400
-        if cafe_duplicate(values["name"], values["address"], values["locality"]):
-            flash("A caf? with this name and location already exists.", "warning")
+        existing = cafe_duplicate(values["name"], values["address"], values["locality"])
+        if existing:
+            if existing.approval_status == "approved" and existing.claim_status == "unclaimed":
+                flash("This café is already listed. Submit an ownership claim for the existing listing.", "info")
+                return redirect(url_for("claim_cafe", cafe_id=existing.id))
+            flash("A matching listing is already awaiting source validation or claim review.", "warning")
+            return redirect(url_for("owner_onboarding"))
+        verification_details = request.form.get("claim_verification_details", "").strip()
+        if len(verification_details) < 20 or len(verification_details) > 4000:
+            flash("Explain how you can verify your association with this café (20–4,000 characters).", "danger")
             return render_template("owner_cafe_form.html", cafe=None), 400
-        cafe = Cafe(**values, owner_id=current_user().id, approval_status="pending",
-                    claim_status="pending", verification_status="unverified", info_source="owner_submission")
+        evidence_text = request.form.get("claim_evidence_url", "").strip()
+        evidence_url = safe_external_url(evidence_text)
+        if evidence_text and not evidence_url:
+            flash("Evidence link must be a valid HTTP or HTTPS URL.", "danger")
+            return render_template("owner_cafe_form.html", cafe=None), 400
         try:
-            commit_cafe_record(cafe, request.files.get("main_photo"), request.files.getlist("additional_photos"))
+            evidence_path = save_claim_evidence(request.files.get("claim_evidence_file"))
         except ValueError as exc:
             flash(str(exc), "danger")
             return render_template("owner_cafe_form.html", cafe=None), 400
-        flash("Café submitted for admin review. Management access opens after approval.", "success")
+        if not evidence_url and not evidence_path:
+            flash("Provide an evidence link or upload a supporting document for admin review.", "danger")
+            return render_template("owner_cafe_form.html", cafe=None), 400
+        cafe = Cafe(**values, owner_id=None, approval_status="pending", claim_status="pending",
+                    verification_status="unverified", info_source="owner_submission", is_active=True)
+        try:
+            db.session.add(cafe)
+            db.session.flush()
+            claim = CafeClaim(cafe_id=cafe.id, active_cafe_id=cafe.id,
+                              claimant_id=current_user().id, verification_details=verification_details,
+                              evidence_url=evidence_url, evidence_path=evidence_path)
+            db.session.add(claim)
+            notify_admins("claim", "Ownership claim awaiting review",
+                          f"{current_user().username} submitted a new café listing and ownership claim for {cafe.name}.",
+                          url_for("admin_dashboard"))
+            db.session.add(ActivityLog(actor_id=current_user().id, action="submit_new_cafe_claim",
+                                       entity_type="cafe_claim", details={"cafe_id": cafe.id}))
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            if evidence_path:
+                try: os.remove(os.path.join(CLAIM_EVIDENCE_FOLDER, evidence_path))
+                except OSError: pass
+            raise
+        flash("Your café and ownership claim were submitted. Admin will review the claim; the listing publishes automatically only after source validation.", "success")
         session.pop("cafe_form_csrf", None)
         return redirect(url_for("owner_onboarding"))
     return render_template("owner_cafe_form.html", cafe=None)
-
 
 @app.route("/owner/cafe/<int:cafe_id>/edit", methods=["GET", "POST"])
 @login_required("owner")
@@ -1014,14 +1051,13 @@ def owner_edit_cafe(cafe_id):
             return render_template("owner_cafe_form.html", cafe=cafe), 400
         for field, value in values.items():
             setattr(cafe, field, value)
-        cafe.info_source = "owner_updated"
-        cafe.approval_status = "pending"
+        cafe.info_source = "verified_owner_update"
         try:
             commit_cafe_record(cafe, request.files.get("main_photo"), request.files.getlist("additional_photos"))
         except ValueError as exc:
             flash(str(exc), "danger")
             return render_template("owner_cafe_form.html", cafe=cafe), 400
-        flash("Changes saved and sent for review.", "success")
+        flash("Café information saved.", "success")
         session.pop("cafe_form_csrf", None)
         return redirect(url_for("owner_workspace", section="cafes"))
     return render_template("owner_cafe_form.html", cafe=cafe)
@@ -1278,11 +1314,15 @@ def create_admin_command():
 @app.get("/admin/dashboard")
 @login_required("admin")
 def admin_dashboard():
+    pending_claim_count = CafeClaim.query.filter(CafeClaim.status.in_(["pending", "under_review", "info_required"])).count()
     return render_template("admin_dashboard.html",
                            account_count=User.query.count(),
                            cafe_count=Cafe.query.count(),
                            active_cafe_count=Cafe.query.filter_by(is_active=True).count(),
-                           claim_count=CafeClaim.query.filter(CafeClaim.status.in_(["pending", "under_review", "info_required"])).count(),
+                           claim_count=pending_claim_count,
+                           pending_claim_count=pending_claim_count,
+                           approved_claim_count=CafeClaim.query.filter_by(status="approved").count(),
+                           rejected_claim_count=CafeClaim.query.filter_by(status="rejected").count(),
                            moderation_count=Review.query.filter_by(status="pending").count()
                            + Offer.query.filter_by(approval_status="pending").count()
                            + Event.query.filter_by(approval_status="pending").count(),
@@ -1296,12 +1336,84 @@ def admin_cafes():
     return render_template("admin_workspace.html", section="cafes", cafes=Cafe.query.order_by(Cafe.created_at.desc()).all())
 
 
+@app.get("/admin/photos")
+@login_required("admin")
+def admin_photos():
+    candidates = (CafePhotoCandidate.query.filter_by(status="pending")
+                  .order_by(CafePhotoCandidate.created_at.asc()).all())
+    return render_template("admin_photo_review.html", candidates=candidates)
+
+
+@app.post("/admin/photo-candidate/<int:candidate_id>/<action>")
+@login_required("admin")
+def admin_photo_candidate_action(candidate_id, action):
+    if action not in {"approve", "reject"}:
+        abort(404)
+    candidate = get_or_404(CafePhotoCandidate, candidate_id)
+    if candidate.status != "pending":
+        flash("This photograph candidate has already been reviewed.", "info")
+        return redirect(url_for("admin_photos"))
+    if action == "reject":
+        candidate.status = "rejected"
+    else:
+        image_url = request.form.get("image_url", "").strip()
+        source_url = request.form.get("source_url", "").strip()
+        licence_name = request.form.get("licence_name", "").strip()
+        licence_url = request.form.get("licence_url", "").strip()
+        creator = request.form.get("creator", "").strip()
+        attribution = request.form.get("attribution", "").strip()
+        if (request.form.get("confirm_match") != "yes" or request.form.get("confirm_licence") != "yes"
+                or not image_url.startswith("https://") or not safe_external_url(image_url)
+                or not source_url.startswith("https://") or not safe_external_url(source_url)
+                or not licence_name or not licence_url.startswith("https://")
+                or not safe_external_url(licence_url)):
+            flash("Confirm the café match and licence, then provide valid HTTPS image, source, and licence URLs.", "danger")
+            return redirect(url_for("admin_photos"))
+        if any(len(value) > limit for value, limit in ((image_url, 500), (source_url, 500),
+                                                       (licence_name, 120), (licence_url, 500),
+                                                       (creator, 255), (attribution, 500))):
+            flash("One or more photograph details are too long.", "danger")
+            return redirect(url_for("admin_photos"))
+        candidate.image_url = image_url
+        candidate.source_url = source_url
+        candidate.licence_name = licence_name
+        candidate.licence_url = licence_url
+        candidate.creator = creator or None
+        candidate.attribution = attribution or None
+        is_primary = request.form.get("is_primary") == "yes"
+        if is_primary:
+            CafePhoto.query.filter_by(cafe_id=candidate.cafe_id, is_main=True).update({"is_main": False})
+        photo = CafePhoto.query.filter_by(cafe_id=candidate.cafe_id, image_url=image_url).first()
+        if photo is None:
+            photo = CafePhoto(cafe_id=candidate.cafe_id, image_url=image_url)
+            db.session.add(photo)
+        photo.source_url = source_url
+        photo.image_title = candidate.image_title
+        photo.creator = creator or None
+        photo.licence_name = licence_name
+        photo.licence_url = licence_url
+        photo.attribution = attribution or None
+        photo.is_approved = True
+        photo.is_main = is_primary
+        candidate.status = "approved"
+    candidate.reviewed_by_id = current_user().id
+    candidate.reviewed_at = utcnow()
+    db.session.add(ActivityLog(actor_id=current_user().id, action=f"{action}_cafe_photo_candidate",
+                               entity_type="cafe_photo_candidate", entity_id=candidate.id,
+                               details={"cafe_id": candidate.cafe_id}))
+    db.session.commit()
+    flash("Photograph candidate reviewed.", "success")
+    return redirect(url_for("admin_photos"))
+
+
 @app.get("/admin/claims")
 @login_required("admin")
 def admin_claims():
+    claims = CafeClaim.query.order_by(CafeClaim.created_at.desc()).all()
     return render_template("admin_workspace.html", section="claims",
-                           pending_claims=CafeClaim.query.filter(CafeClaim.status.in_(["pending", "under_review", "info_required"]))\
-                               .order_by(CafeClaim.created_at.asc()).all())
+                           pending_claims=[claim for claim in claims if claim.status in {"pending", "under_review", "info_required"}],
+                           approved_claims=[claim for claim in claims if claim.status == "approved"],
+                           rejected_claims=[claim for claim in claims if claim.status == "rejected"])
 
 
 @app.get("/admin/moderation")
@@ -1439,18 +1551,9 @@ def admin_cafe_form(cafe_id=None):
 @login_required("admin")
 def admin_cafe_action(cafe_id, action):
     cafe = get_or_404(Cafe, cafe_id)
-    if action == "approve":
-        cafe.approval_status = "approved"
-        if cafe.owner_id:
-            cafe.claim_status = "claimed"
-            cafe.verification_status = "verified"
-    elif action == "reject":
-        cafe.approval_status = "rejected"
-        if cafe.claim_status == "pending" and cafe.owner_id:
-            cafe.claim_status = "unclaimed"
-            cafe.verification_status = "unverified"
-    elif action == "delete": db.session.delete(cafe)
-    else: abort(404)
+    if action != "delete":
+        abort(404)
+    db.session.delete(cafe)
     db.session.commit(); flash("Listing updated.", "success"); return redirect(url_for("admin_cafes"))
 
 

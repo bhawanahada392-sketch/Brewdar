@@ -1,0 +1,36 @@
+{
+  "scope_name": "Brewdar approved Kota café discovery footprint",
+  "scope_kind": "practical OSM feature footprint; not an official municipal boundary",
+  "approved_by_user": true,
+  "verified_at": "2026-12-08",
+  "source": "OpenStreetMap ways, verified via Overpass API",
+  "coverage_description": "Search exactly the twelve listed closed OSM land-use polygons. Do not expand to a radius, bounding box, Kota District, or any unlisted feature. Each area is queried separately so results retain source-feature attribution and per-area status.",
+  "excluded_features": [
+    {
+      "name": "Naya Khera",
+      "osm_type": "way",
+      "osm_id": "760532744",
+      "reason": "OSM marks this residential area as rural; user excluded it."
+    },
+    {
+      "name": "Kota District",
+      "osm_type": "relation",
+      "osm_id": "1950090",
+      "reason": "District-wide scope is explicitly excluded; used only in the earlier locality inventory."
+    }
+  ],
+  "areas": [
+    {"name": "Unnamed urban residential area", "osm_type": "way", "osm_id": "753618586", "group": "core", "expected_tags": {"landuse": "residential", "residential": "urban"}},
+    {"name": "Kunadi", "osm_type": "way", "osm_id": "760532745", "group": "core", "expected_tags": {"landuse": "residential", "residential": "urban"}},
+    {"name": "Civil Lines", "osm_type": "way", "osm_id": "760532746", "group": "core", "expected_tags": {"landuse": "residential", "residential": "urban"}},
+    {"name": "Nayapura", "osm_type": "way", "osm_id": "760532747", "group": "core", "expected_tags": {"landuse": "residential", "residential": "urban"}},
+    {"name": "Ladpura", "osm_type": "way", "osm_id": "760532748", "group": "core", "expected_tags": {"landuse": "residential", "residential": "urban"}},
+    {"name": "Kansuwa New Housing Board Colony", "osm_type": "way", "osm_id": "320965518", "group": "residential_extension", "expected_tags": {"landuse": "residential"}},
+    {"name": "Sector B", "osm_type": "way", "osm_id": "529431062", "group": "residential_extension", "expected_tags": {"landuse": "residential"}},
+    {"name": "Sector C", "osm_type": "way", "osm_id": "529431065", "group": "residential_extension", "expected_tags": {"landuse": "residential"}},
+    {"name": "Sector E", "osm_type": "way", "osm_id": "529431060", "group": "residential_extension", "expected_tags": {"landuse": "residential"}},
+    {"name": "Gaytri Vihar", "osm_type": "way", "osm_id": "760532749", "group": "residential_extension", "expected_tags": {"landuse": "residential"}},
+    {"name": "Bhamashah Mandi", "osm_type": "way", "osm_id": "321033797", "group": "commercial", "expected_tags": {"landuse": "commercial"}},
+    {"name": "The Great Mall of Kota", "osm_type": "way", "osm_id": "1553538771", "group": "commercial", "expected_tags": {"landuse": "commercial"}}
+  ]
+}

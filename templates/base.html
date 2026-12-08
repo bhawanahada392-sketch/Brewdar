@@ -57,7 +57,8 @@
     <span class="sidebar-label">ADMINISTRATION</span>
     <nav class="app-primary-nav" aria-label="Administrator navigation">
       <a class="{% if request.endpoint == 'admin_dashboard' %}active{% endif %}" href="{{url_for('admin_dashboard')}}"><i class="fa-solid fa-gauge-high"></i><span>Overview</span></a>
-      <a class="{% if request.endpoint in ['admin_cafes','admin_cafe_form'] %}active{% endif %}" href="{{url_for('admin_cafes')}}"><i class="fa-solid fa-store"></i><span>Café directory</span></a>
+        <a class="{% if request.endpoint in ['admin_cafes','admin_cafe_form'] %}active{% endif %}" href="{{url_for('admin_cafes')}}"><i class="fa-solid fa-store"></i><span>Café directory</span></a>
+        <a class="{% if request.endpoint in ['admin_photos','admin_photo_candidate_action'] %}active{% endif %}" href="{{url_for('admin_photos')}}"><i class="fa-solid fa-image"></i><span>Photo review</span></a>
       <a class="{% if request.endpoint == 'admin_claims' %}active{% endif %}" href="{{url_for('admin_claims')}}"><i class="fa-solid fa-shield-halved"></i><span>Claims</span></a>
       <a class="{% if request.endpoint == 'admin_moderation' %}active{% endif %}" href="{{url_for('admin_moderation')}}"><i class="fa-solid fa-list-check"></i><span>Moderation</span></a>
       <a class="{% if request.endpoint == 'admin_activity' %}active{% endif %}" href="{{url_for('admin_activity')}}"><i class="fa-solid fa-clock-rotate-left"></i><span>Activity</span></a>

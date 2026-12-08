@@ -4,7 +4,7 @@
 <div class="admin-page">
   <section class="page-hero container"><span class="eyebrow">BREWDAR ADMINISTRATION</span><h1>Directory control room.</h1><p>Review submissions, keep listing information accurate, and support the Brewdar community.</p><a class="btn btn-coffee" href="{{ url_for('admin_cafe_form') }}"><i class="fa-solid fa-plus"></i> Add café record</a></section>
   <section class="container section admin-overview">
-    <div class="admin-stats"><div><small>Accounts</small><b>{{ account_count }}</b></div><div><small>Café records</small><b>{{ cafe_count }}</b></div><div><small>Active directory</small><b>{{ active_cafe_count }}</b></div><div><small>Open claims</small><b>{{ claim_count }}</b></div></div>
+    <div class="admin-stats"><div><small>Accounts</small><b>{{ account_count }}</b></div><div><small>Café records</small><b>{{ cafe_count }}</b></div><div><small>Pending claims</small><b>{{ pending_claim_count }}</b></div><div><small>Approved / rejected claims</small><b>{{ approved_claim_count }} / {{ rejected_claim_count }}</b></div></div>
     <div class="admin-shortcuts">
       <a href="{{ url_for('admin_cafes') }}"><i class="fa-solid fa-store"></i><span><b>Café directory</b><small>Manage listings and imports</small></span><i class="fa-solid fa-arrow-right"></i></a>
       <a href="{{ url_for('admin_claims') }}"><i class="fa-solid fa-shield-halved"></i><span><b>Ownership claims</b><small>{{ claim_count }} open for review</small></span><i class="fa-solid fa-arrow-right"></i></a>

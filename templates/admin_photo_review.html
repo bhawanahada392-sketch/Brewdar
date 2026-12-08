@@ -1,0 +1,51 @@
+{% extends 'base.html' %}
+{% block title %}Admin · Photo Review{% endblock %}
+{% block content %}
+<div class="admin-page">
+  <section class="page-hero container">
+    <span class="eyebrow">IMAGE MODERATION</span>
+    <h1>Photo candidates.</h1>
+    <p>Search results are leads only. Check the original page and confirm that the image actually depicts this café before approval.</p>
+  </section>
+  <section class="container section">
+    <h2 class="admin-section-title">Waiting for review</h2>
+    {% for candidate in candidates %}
+      <article class="admin-row align-items-start">
+        <div class="w-100">
+          <h3>{{ candidate.cafe.name }}</h3>
+          <p>{{ candidate.cafe.locality or candidate.cafe.address or 'Location not available' }} · {{ candidate.discovery_method or 'source not recorded' }}</p>
+          <div class="d-flex flex-wrap gap-3 align-items-start">
+            <a href="{{ candidate.image_url }}" target="_blank" rel="noopener noreferrer"><img src="{{ candidate.image_url }}" alt="Unapproved photo candidate" loading="lazy" style="max-width:260px;max-height:190px;object-fit:contain"></a>
+            <div>
+              {% if candidate.image_title %}<p><b>Title:</b> {{ candidate.image_title }}</p>{% endif %}
+              {% if candidate.description %}<p><b>Description:</b> {{ candidate.description }}</p>{% endif %}
+              <p><b>Search evidence:</b><br>{{ candidate.match_evidence or 'No match evidence supplied' }}</p>
+              {% if candidate.source_url %}<p><a href="{{ candidate.source_url }}" target="_blank" rel="noopener noreferrer">Open original image page</a></p>{% endif %}
+            </div>
+          </div>
+          <form method="post" action="{{ url_for('admin_photo_candidate_action', candidate_id=candidate.id, action='approve') }}" class="mt-3">
+            {{ csrf_field() }}
+            <div class="row g-2">
+              <div class="col-md-6"><label class="form-label">Image URL</label><input class="form-control" name="image_url" value="{{ candidate.image_url }}" maxlength="500" required></div>
+              <div class="col-md-6"><label class="form-label">Original source page URL</label><input class="form-control" name="source_url" value="{{ candidate.source_url or '' }}" maxlength="500" required></div>
+              <div class="col-md-4"><label class="form-label">Creator / photographer</label><input class="form-control" name="creator" value="{{ candidate.creator or '' }}" maxlength="255"></div>
+              <div class="col-md-4"><label class="form-label">Licence name</label><input class="form-control" name="licence_name" value="{{ candidate.licence_name or '' }}" maxlength="120" required></div>
+              <div class="col-md-4"><label class="form-label">Licence URL</label><input class="form-control" name="licence_url" value="{{ candidate.licence_url or '' }}" maxlength="500" required></div>
+              <div class="col-md-8"><label class="form-label">Attribution text</label><input class="form-control" name="attribution" value="{{ candidate.attribution or '' }}" maxlength="500"></div>
+              <div class="col-md-4 d-flex flex-column justify-content-end">
+                <label><input type="checkbox" name="confirm_match" value="yes" required> I verified this is the named café.</label>
+                <label><input type="checkbox" name="confirm_licence" value="yes" required> I checked the licence and reuse conditions.</label>
+                <label><input type="checkbox" name="is_primary" value="yes"> Set as primary photo</label>
+              </div>
+            </div>
+            <button class="btn btn-sm btn-success mt-2">Approve photograph</button>
+          </form>
+          <form method="post" action="{{ url_for('admin_photo_candidate_action', candidate_id=candidate.id, action='reject') }}" class="mt-2">{{ csrf_field() }}<button class="btn btn-sm btn-outline-danger">Reject candidate</button></form>
+        </div>
+      </article>
+    {% else %}
+      <p class="admin-empty">No photo candidates are waiting for review.</p>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}

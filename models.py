@@ -25,6 +25,7 @@ class User(db.Model):
 class Cafe(db.Model):
     __table_args__ = (
         db.CheckConstraint("claim_status IN ('unclaimed', 'pending', 'claimed')", name="ck_cafe_claim_status"),
+        db.UniqueConstraint("osm_type", "osm_id", name="uq_cafe_osm_identity"),
         db.Index("ix_cafe_vibe", "vibe"),
         db.Index("ix_cafe_avg_cost", "avg_cost"),
         db.Index("ix_cafe_name", "name"),
@@ -45,6 +46,7 @@ class Cafe(db.Model):
     rating = db.Column(db.Float, nullable=True)
     # Public directory fields. Legacy columns remain available for compatibility.
     contact = db.Column(db.String(160), nullable=True)
+    email = db.Column(db.String(160), nullable=True)
     opening_hours = db.Column(db.Text, nullable=True)
     cuisine = db.Column(db.String(160), nullable=True, index=True)
     price_range = db.Column(db.String(80), nullable=True, index=True)
@@ -55,6 +57,11 @@ class Cafe(db.Model):
     info_source = db.Column(db.String(240), nullable=True)
     verification_source_url = db.Column(db.String(500), nullable=True)
     verified_date = db.Column(db.Date, nullable=True)
+    # OpenStreetMap source identity and point location; absent for manually added cafés.
+    osm_id = db.Column(db.String(40), nullable=True)
+    osm_type = db.Column(db.String(12), nullable=True)
+    latitude = db.Column(db.Float, nullable=True)
+    longitude = db.Column(db.Float, nullable=True)
     menu_info = db.Column(db.Text, nullable=True)
     claim_status = db.Column(db.String(20), nullable=False, default="unclaimed", index=True)
     verification_status = db.Column(db.String(30), nullable=False, default="unverified")
@@ -64,6 +71,10 @@ class Cafe(db.Model):
     owner = db.relationship("User", back_populates="cafes")
     photos = db.relationship("CafePhoto", back_populates="cafe", cascade="all, delete-orphan",
                              order_by=lambda: (CafePhoto.is_main.desc(), CafePhoto.id))
+    photo_candidates = db.relationship("CafePhotoCandidate", back_populates="cafe", cascade="all, delete-orphan",
+                                      order_by="CafePhotoCandidate.id")
+    sources = db.relationship("CafeSource", back_populates="cafe", cascade="all, delete-orphan",
+                             order_by="CafeSource.id")
     categories = db.relationship("MenuCategory", back_populates="cafe", cascade="all, delete-orphan", order_by="MenuCategory.id")
     favourites = db.relationship("Favourite", back_populates="cafe", cascade="all, delete-orphan")
     offers = db.relationship("Offer", back_populates="cafe", cascade="all, delete-orphan")
@@ -85,6 +96,11 @@ class Cafe(db.Model):
     @property
     def display_price_range(self):
         return self.price_range or self.budget_range
+
+    @property
+    def approved_photos(self):
+        """Photos safe for public templates; owner/admin tools keep using photos."""
+        return [photo for photo in self.photos if photo.is_approved]
 
 
 class CafeClaim(db.Model):
@@ -113,8 +129,69 @@ class CafePhoto(db.Model):
     cafe_id = db.Column(db.Integer, db.ForeignKey("cafe.id"), nullable=False)
     image_url = db.Column(db.String(500), nullable=False)
     source_url = db.Column(db.String(500), nullable=True)
+    image_title = db.Column(db.String(255), nullable=True)
+    creator = db.Column(db.String(255), nullable=True)
+    licence_name = db.Column(db.String(120), nullable=True)
+    licence_url = db.Column(db.String(500), nullable=True)
+    attribution = db.Column(db.String(500), nullable=True)
     is_main = db.Column(db.Boolean, nullable=False, default=False)
+    # Existing gallery photos remain approved. Importers must explicitly set False
+    # for newly discovered photographs awaiting admin review.
+    is_approved = db.Column(db.Boolean, nullable=False, default=True)
     cafe = db.relationship("Cafe", back_populates="photos")
+
+
+class CafePhotoCandidate(db.Model):
+    """Discovered image awaiting review; deliberately separate from public photos."""
+    __tablename__ = "cafe_photo_candidate"
+    __table_args__ = (
+        db.CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_cafe_photo_candidate_status"),
+        db.UniqueConstraint("cafe_id", "image_url", name="uq_cafe_photo_candidate_cafe_image"),
+        db.Index("ix_cafe_photo_candidate_status", "status"),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    cafe_id = db.Column(db.Integer, db.ForeignKey("cafe.id", ondelete="CASCADE"), nullable=False, index=True)
+    image_url = db.Column(db.String(500), nullable=False)
+    source_url = db.Column(db.String(500), nullable=True)
+    image_title = db.Column(db.String(255), nullable=True)
+    description = db.Column(db.Text, nullable=True)
+    creator = db.Column(db.String(255), nullable=True)
+    licence_name = db.Column(db.String(120), nullable=True)
+    licence_url = db.Column(db.String(500), nullable=True)
+    attribution = db.Column(db.String(500), nullable=True)
+    mime_type = db.Column(db.String(80), nullable=True)
+    discovery_method = db.Column(db.String(80), nullable=True)
+    match_evidence = db.Column(db.Text, nullable=True)
+    status = db.Column(db.String(20), nullable=False, default="pending")
+    reviewed_by_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"), nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    reviewed_at = db.Column(db.DateTime, nullable=True)
+    cafe = db.relationship("Cafe", back_populates="photo_candidates")
+    reviewed_by = db.relationship("User")
+
+
+class CafeSource(db.Model):
+    """Source identity and provenance for imported café facts."""
+    __tablename__ = "cafe_source"
+    __table_args__ = (
+        db.UniqueConstraint("provider", "source_id", name="uq_cafe_source_provider_id"),
+        db.CheckConstraint("confidence IS NULL OR (confidence >= 0 AND confidence <= 1)",
+                           name="ck_cafe_source_confidence_range"),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    cafe_id = db.Column(db.Integer, db.ForeignKey("cafe.id", ondelete="CASCADE"),
+                        nullable=False, index=True)
+    provider = db.Column(db.String(40), nullable=False)
+    source_id = db.Column(db.String(180), nullable=False)
+    source_url = db.Column(db.String(500), nullable=True)
+    confidence = db.Column(db.Float, nullable=True)
+    licence_name = db.Column(db.String(160), nullable=True)
+    licence_url = db.Column(db.String(500), nullable=True)
+    attribution = db.Column(db.String(500), nullable=True)
+    source_data = db.Column(db.JSON, nullable=True)
+    collected_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
+    cafe = db.relationship("Cafe", back_populates="sources")
 
 
 class MenuCategory(db.Model):

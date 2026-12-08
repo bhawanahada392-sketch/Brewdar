@@ -2,16 +2,21 @@ import csv
 import io
 import os
 import re
+import sys
 import unittest
 from datetime import date, time, timedelta
+from pathlib import Path
 
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
 from app import app, db
 from models import (ActivityLog, Booking, Cafe, CafeClaim, CafePhoto, CafeView, Event,
-                    Favourite, MenuCategory, MenuImport, MenuImportItem, MenuItem,
+                    CafePhotoCandidate, Favourite, MenuCategory, MenuImport, MenuImportItem, MenuItem,
                     Notification, Offer, Review, User)
 from migrations.public_directory import upgrade
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from import_osm_cafes import publication_decision
 
 
 class BrewdarWorkflowTests(unittest.TestCase):
@@ -62,41 +67,72 @@ class BrewdarWorkflowTests(unittest.TestCase):
             self.assertEqual(response.data.count(b"Kota Unclaimed"), 1)
             self.assertEqual(response.data.count(b"Kota Claimed"), 1)
             self.assertNotIn(b"Inactive caf\xc3\xa9", response.data)
+        filtered = self.client.get("/cafes", query_string={"q": "Kota Unclaimed", "city": "Talwandi", "sort": "name"})
+        self.assertEqual(filtered.status_code, 200)
+        self.assertIn(b"Kota Unclaimed", filtered.data)
         recommendation = self.client.get("/recommendations")
         self.assertEqual(recommendation.status_code, 302)
         self.assertIn("/cafes?sort=match", recommendation.location)
         detail = self.client.get(f"/cafe/{self.nulls_id}")
         self.assertEqual(detail.status_code, 200)
         self.assertIn(b"Address not available", detail.data)
-        self.assertIn(b"Photo not available", detail.data)
+        self.assertIn(b"Photo coming soon", detail.data)
 
     def test_claim_lifecycle_and_duplicate_or_unauthorized_claims(self):
         self.login(self.owner_id)
         details = "I operate this cafe and can provide business registration evidence."
-        self.assertEqual(self.post(f"/cafe/{self.public_id}/claim", {"verification_details": details}).status_code, 302)
+        evidence = "https://example.test/business-verification"
+        self.assertEqual(self.post(f"/cafe/{self.public_id}/claim", {"verification_details": details}).status_code, 400)
+        self.assertEqual(self.post(f"/cafe/{self.public_id}/claim", {"verification_details": details, "evidence_url": evidence}).status_code, 302)
+        self.assertIn(b"Kota Unclaimed", self.client.get("/cafes").data)
         with app.app_context():
             cafe = db.session.get(Cafe, self.public_id)
             claim = CafeClaim.query.filter_by(cafe_id=self.public_id).one()
             self.assertEqual(cafe.claim_status, "pending")
             self.assertIsNone(cafe.owner_id)
             claim_id = claim.id
-        self.assertEqual(self.post(f"/cafe/{self.public_id}/claim", {"verification_details": details}).status_code, 302)
+        self.assertEqual(self.post(f"/cafe/{self.public_id}/claim", {"verification_details": details, "evidence_url": evidence}).status_code, 302)
         self.assertEqual(self.post(f"/owner/cafe/{self.public_id}/menu", {"item": "x", "price": "2"}).status_code, 403)
         self.login(self.admin_id)
         self.assertEqual(self.post(f"/admin/claim/{claim_id}/approve").status_code, 302)
+        self.assertIn(b"Approved claims", self.client.get("/admin/claims").data)
         with app.app_context():
             cafe = db.session.get(Cafe, self.public_id)
             self.assertEqual(cafe.owner_id, self.owner_id)
             self.assertEqual(cafe.claim_status, "claimed")
+            self.assertEqual(cafe.approval_status, "approved")
         self.login(self.other_owner_id)
         self.assertEqual(self.client.get(f"/owner/cafe/{self.public_id}/edit").status_code, 403)
         self.login(self.owner_id)
         self.assertEqual(self.client.get(f"/owner/cafe/{self.public_id}/edit").status_code, 200)
 
+    def test_auto_publication_requires_area_cafe_classification_and_conflict_free_sources(self):
+        geometry = [{"geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]}}]
+        record = {
+            "name": "Source café", "latitude": 0.5, "longitude": 0.5,
+            "matched_search_areas": [{"osm_id": "42"}],
+            "source_records": [{"provider": "overture", "source_id": "venue-1", "confidence": 0.91,
+                                "source_data": {"taxonomy_primary": "cafe", "basic_category": "cafe"}}],
+        }
+        self.assertEqual(publication_decision(record, {"42"}, geometry), (True, []))
+        outside = dict(record, longitude=1.5)
+        self.assertFalse(publication_decision(outside, {"42"}, geometry)[0])
+        conflicted = dict(record, source_conflicts=["address"])
+        self.assertFalse(publication_decision(conflicted, {"42"}, geometry)[0])
+        weak_source = dict(record, source_records=[{"provider": "overture", "source_id": "venue-1", "confidence": 0.69,
+                                                      "source_data": {"taxonomy_primary": "cafe", "basic_category": "cafe"}}])
+        self.assertFalse(publication_decision(weak_source, {"42"}, geometry)[0])
+        duplicate = dict(record, possible_duplicate_review=True)
+        self.assertFalse(publication_decision(duplicate, {"42"}, geometry)[0])
+        internet_cafe = dict(record, source_records=[{"provider": "overture", "source_id": "venue-2", "confidence": 0.95,
+                                                        "source_data": {"taxonomy_primary": "internet_cafe", "basic_category": "cafe"}}])
+        self.assertFalse(publication_decision(internet_cafe, {"42"}, geometry)[0])
+
     def test_claim_review_states_and_owner_followup_require_admin_approval(self):
         self.login(self.owner_id)
         details = "I manage this café and can share ownership records for admin review."
-        self.post(f"/cafe/{self.public_id}/claim", {"verification_details": details})
+        self.post(f"/cafe/{self.public_id}/claim", {"verification_details": details,
+                                                     "evidence_url": "https://example.test/owner-proof"})
         with app.app_context():
             claim = CafeClaim.query.filter_by(cafe_id=self.public_id).one()
             claim_id = claim.id
@@ -153,21 +189,35 @@ class BrewdarWorkflowTests(unittest.TestCase):
         submitted = self.post("/owner/cafe/new", {"cafe_form_csrf": form_token, "name": "Submitted Café", "address": "7 Main Road",
                                                    "locality": "Talwandi", "contact": "+911234567890",
                                                    "description": "A new café submission for review.",
-                                                   "cuisine": "Coffee shop"})
+                                                   "cuisine": "Coffee shop",
+                                                   "claim_verification_details": "I operate Submitted Café and can provide the business registration proof for review.",
+                                                   "claim_evidence_url": "https://example.test/registration"})
         self.assertEqual(submitted.status_code, 302)
         with app.app_context():
             cafe = Cafe.query.filter_by(name="Submitted Café").one()
             self.assertEqual(cafe.approval_status, "pending")
             self.assertEqual(cafe.verification_status, "unverified")
+            self.assertIsNone(cafe.owner_id)
+            claim = CafeClaim.query.filter_by(cafe_id=cafe.id).one()
+            self.assertEqual(claim.status, "pending")
+            claim_id = claim.id
             cafe_id = cafe.id
         self.assertTrue(self.client.get("/owner/dashboard").location.endswith("/owner/onboarding"))
         self.assertEqual(self.client.get(f"/owner/cafe/{cafe_id}/edit").status_code, 403)
         self.login(self.admin_id)
-        self.post(f"/admin/cafe/{cafe_id}/reject")
+        self.assertEqual(self.post(f"/admin/cafe/{cafe_id}/approve").status_code, 404)
+        claims_page = self.client.get("/admin/claims")
+        self.assertEqual(claims_page.status_code, 200)
+        self.assertIn(b"Submitted Caf", claims_page.data)
+        self.post(f"/admin/claim/{claim_id}/reject")
+        self.assertIn(b"Rejected claims", self.client.get("/admin/claims").data)
         with app.app_context():
+            self.assertEqual(db.session.get(Cafe, cafe_id).approval_status, "pending")
+            self.assertIsNone(db.session.get(Cafe, cafe_id).owner_id)
             partner_id = User.query.filter_by(email="partner@test.local").one().id
         self.login(partner_id)
-        self.assertIn(b"Listing Rejected", self.client.get("/owner/onboarding").data)
+        self.assertIn(b"Rejected", self.client.get("/owner/onboarding").data)
+        self.assertIn(b"Kota Unclaimed", self.client.get("/cafes").data)
         self.assertEqual(self.client.get(f"/owner/cafe/{cafe_id}/edit").status_code, 403)
 
     def test_reviews_are_moderated_and_internal_rating_never_overwrites_source_rating(self):
@@ -269,7 +319,10 @@ class BrewdarWorkflowTests(unittest.TestCase):
                 self.assertIn(b'aria-label="Owner navigation"', page.data)
         self.assertEqual(self.client.get("/owner/settings").status_code, 404)
         self.login(self.admin_id)
-        self.assertEqual(self.client.get("/admin/dashboard").status_code, 200)
+        admin_dashboard = self.client.get("/admin/dashboard")
+        self.assertEqual(admin_dashboard.status_code, 200)
+        self.assertIn(b"Pending claims", admin_dashboard.data)
+        self.assertIn(b"Approved / rejected claims", admin_dashboard.data)
 
     def test_contact_form_persists_and_admin_can_resolve_message(self):
         response = self.post("/contact", {"name": "Visitor", "email": "visitor@example.test", "message": "Please add a café suggestion."})
@@ -402,6 +455,48 @@ class BrewdarWorkflowTests(unittest.TestCase):
         self.post(f"/admin/moderate/event/{event_id}/approve")
         self.assertIn(b"Student offer", self.client.get("/offers").data)
         self.assertIn(b"Study session", self.client.get("/events").data)
+
+    def test_pending_cafes_and_photo_candidates_stay_private_until_admin_review(self):
+        with app.app_context():
+            pending = Cafe(name="Pending source café", locality="Kunadi", approval_status="pending",
+                           claim_status="unclaimed", is_active=True)
+            db.session.add(pending)
+            db.session.flush()
+            candidate = CafePhotoCandidate(cafe_id=pending.id,
+                image_url="https://images.example.test/cafe.jpg",
+                source_url="https://commons.wikimedia.org/wiki/File:Cafe.jpg",
+                image_title="File:Cafe.jpg", creator="Photo author", licence_name="CC BY 4.0",
+                licence_url="https://creativecommons.org/licenses/by/4.0/", attribution="Photo author, CC BY 4.0",
+                mime_type="image/jpeg", status="pending", discovery_method="test candidate")
+            db.session.add(candidate)
+            db.session.commit()
+            pending_id, candidate_id = pending.id, candidate.id
+        self.assertNotIn("Pending source café".encode("utf-8"), self.client.get("/cafes").data)
+        self.assertEqual(self.client.get(f"/cafe/{pending_id}").status_code, 404)
+        self.login(self.student_id)
+        self.assertEqual(self.client.get("/admin/photos").status_code, 403)
+        self.login(self.admin_id)
+        self.assertEqual(self.client.get("/admin/photos").status_code, 200)
+        self.post(f"/admin/photo-candidate/{candidate_id}/approve", {
+            "image_url": "https://images.example.test/cafe.jpg",
+            "source_url": "https://commons.wikimedia.org/wiki/File:Cafe.jpg",
+            "licence_name": "CC BY 4.0",
+            "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+        })
+        with app.app_context():
+            self.assertEqual(db.session.get(CafePhotoCandidate, candidate_id).status, "pending")
+        self.post(f"/admin/photo-candidate/{candidate_id}/approve", {
+            "image_url": "https://images.example.test/cafe.jpg",
+            "source_url": "https://commons.wikimedia.org/wiki/File:Cafe.jpg",
+            "licence_name": "CC BY 4.0",
+            "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+            "confirm_match": "yes", "confirm_licence": "yes", "is_primary": "yes",
+        })
+        with app.app_context():
+            self.assertEqual(db.session.get(CafePhotoCandidate, candidate_id).status, "approved")
+            approved_photo = CafePhoto.query.filter_by(cafe_id=pending_id).one()
+            self.assertTrue(approved_photo.is_approved)
+            self.assertTrue(approved_photo.is_main)
 
     def test_migrations_idempotent_on_existing_schema(self):
         with app.app_context():

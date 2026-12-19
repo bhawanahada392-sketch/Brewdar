@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import re
 from flask_sqlalchemy import SQLAlchemy
 
 db = SQLAlchemy()
@@ -87,7 +88,7 @@ class Cafe(db.Model):
 
     @property
     def facility_list(self):
-        return [item.strip() for item in (self.facilities or "").split(",") if item.strip()]
+        return [item.strip() for item in re.split(r"[,;]", self.facilities or "") if item.strip()]
 
     @property
     def display_hours(self):
@@ -100,7 +101,7 @@ class Cafe(db.Model):
     @property
     def approved_photos(self):
         """Photos safe for public templates; owner/admin tools keep using photos."""
-        return [photo for photo in self.photos if photo.is_approved]
+        return [photo for photo in self.photos if photo.cafe_id == self.id and photo.is_approved]
 
 
 class CafeClaim(db.Model):
@@ -274,6 +275,7 @@ class Booking(db.Model):
     booking_time = db.Column(db.Time, nullable=False)
     party_size = db.Column(db.Integer, nullable=False, default=2)
     note = db.Column(db.String(500), nullable=True)
+    owner_note = db.Column(db.String(300), nullable=True)
     status = db.Column(db.String(20), nullable=False, default="pending", index=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)

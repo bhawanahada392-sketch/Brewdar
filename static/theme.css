@@ -1628,3 +1628,22 @@ body:not(.auth-page) .admin-page .admin-row a:not(.btn) { color: #551F22; font-w
 @media (max-width: 700px) {
   body:not(.auth-page) .admin-page .admin-shortcuts { grid-template-columns: minmax(0, 1fr); }
 }
+html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+body:not(.auth-page) .customer-filter-panel { top: 76px; max-height: calc(100dvh - 92px); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+body:not(.auth-page) .recommendation-facet { margin: 3px 0 10px; border-bottom: 1px solid rgba(85,31,34,.14); }
+body:not(.auth-page) .recommendation-facet summary { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 9px 2px; color: var(--espresso); font-size: 13px; font-weight: 700; cursor: pointer; }
+body:not(.auth-page) .recommendation-facet summary span { color: var(--customer-muted); font-size: 11px; font-weight: 500; }
+body:not(.auth-page) .recommendation-facet .facet-options { display: grid; gap: 2px; max-height: 170px; overflow-y: auto; padding: 0 4px 8px 0; overscroll-behavior: contain; }
+body:not(.auth-page) .recommendation-facet .facet-options label { display: flex; align-items: center; gap: 8px; margin: 0; padding: 5px 2px; font-size: 12px; cursor: pointer; }
+body:not(.auth-page) .recommendation-facet input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 auto; accent-color: var(--espresso); }
+body:not(.auth-page) .recommendation-facet :focus-visible { outline: 2px solid var(--rose); outline-offset: 2px; }
+body:not(.auth-page) .recommendation-empty { margin: 18px 0; padding: 20px; border: 1px solid var(--customer-border); border-radius: 14px; background: #F8F1EA; }
+body:not(.auth-page) .recommendation-empty p { margin: 6px 0 12px; color: var(--customer-muted); }
+.filter-hint { display: block; margin: -5px 0 5px; color: var(--customer-muted); font-size: 11px; }
+
+@media (max-width: 900px) {
+  body:not(.auth-page) .customer-filter-panel { position: static; max-height: none; overflow: visible; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body:not(.auth-page) .booking-pending-owner { padding: 12px 14px; border-left: 3px solid var(--rose); border-radius: 8px; background: #F1E5DC; }
+body:not(.auth-page) .visit-booking-form { scroll-margin-top: 24px; }

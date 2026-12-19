@@ -12,6 +12,7 @@ from datetime import timedelta
 from functools import wraps
 from urllib.parse import urlparse
 from sqlalchemy import or_
+from sqlalchemy.orm import selectinload
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.engine import URL
 from dotenv import load_dotenv
@@ -86,7 +87,8 @@ def current_user():
 
 @app.context_processor
 def inject_user():
-    return {"current_user": current_user(), "cafe_photo_src": cafe_photo_src,
+    return {"current_user": current_user(), "cafe_photo_src": cafe_photo_src, "cafe_cover": cafe_cover,
+            "cafe_facilities": cafe_facilities,
             "owner_section": request.view_args.get("section", "overview") if request.view_args and current_user() and current_user().role == "owner" else "overview",
             "cafe_form_csrf_token": issue_cafe_form_csrf_token,
             "csrf_field": csrf_field,
@@ -314,6 +316,72 @@ def cafe_photo_src(photo_or_path):
     return url_for("static", filename=image_path)
 
 
+def cafe_cover(cafe):
+    """Return an approved photo belonging to this café, or the standard placeholder."""
+    photo = CafePhoto.query.filter_by(cafe_id=cafe.id, is_approved=True).order_by(CafePhoto.is_main.desc(), CafePhoto.id).first()
+    return cafe_photo_src(photo) if photo else url_for("static", filename="images/photo-coming-soon.svg")
+
+
+def opening_time_bounds(hours_text):
+    """Extract simple clock ranges; return empty when the café's format is unknown."""
+    bounds = []
+    pattern = re.compile(r"(?i)(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|–|to)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?")
+    def minutes(hour, minute, meridiem):
+        hour, minute = int(hour), int(minute or 0)
+        if meridiem:
+            hour = hour % 12 + (12 if meridiem.lower() == "pm" else 0)
+        return hour * 60 + minute
+    for match in pattern.finditer(hours_text or ""):
+        start_hour, start_min, start_ampm, end_hour, end_min, end_ampm = match.groups()
+        end_ampm = end_ampm or start_ampm
+        if start_ampm and not end_ampm:
+            end_ampm = start_ampm
+        bounds.append((minutes(start_hour, start_min, start_ampm), minutes(end_hour, end_min, end_ampm)))
+    return bounds
+
+
+def text_tokens(value):
+    return {part.strip().casefold() for part in re.split(r"[,;]", value or "") if part.strip()}
+
+
+def cafe_vibes(cafe):
+    """Keep owner-entered vibes and add transparent, cuisine-based discovery moods."""
+    values = {part.strip() for part in re.split(r"[,;]", cafe.vibe or "") if part.strip()}
+    food = text_tokens(cafe.cuisine)
+    if food & {"coffee", "cafe", "café"}:
+        values.add("Coffee & conversation")
+    if food & {"tea", "chai"}:
+        values.add("Tea & chai")
+    if food & {"bakery", "desserts", "dessert", "shakes", "ice cream", "chocolate"}:
+        values.add("Sweet treats")
+    if food & {"snacks", "fast food", "momos", "rolls", "sandwich", "street food", "biryani"}:
+        values.add("Quick bites")
+    return sorted(values, key=str.casefold)
+
+
+def cafe_facilities(cafe):
+    """Return entered facility tags plus amenities explicitly stated in source text/tags."""
+    values = {part.strip() for part in re.split(r"[,;]", cafe.facilities or "") if part.strip()}
+    descriptions = [cafe.description or ""]
+    osm_tags = {}
+    for source in getattr(cafe, "sources", []):
+        data = source.source_data or {}
+        if isinstance(data, dict) and isinstance(data.get("osm_tags"), dict):
+            osm_tags.update({str(k).casefold(): str(v).casefold() for k, v in data["osm_tags"].items()})
+    text = " ".join(descriptions).casefold()
+    evidence = {
+        "Wi-Fi": bool(re.search(r"\bwi[ -]?fi\b", text)) or osm_tags.get("internet_access") in {"wlan", "yes"} or osm_tags.get("internet_access:wlan") == "yes",
+        "Outdoor seating": bool(re.search(r"\b(outdoor seating|garden(?: seating)?|terrace|rooftop)\b", text)) or osm_tags.get("outdoor_seating") == "yes",
+        "Parking": bool(re.search(r"\bparking\b", text)) or osm_tags.get("parking") not in {None, "no"},
+        "Wheelchair accessible": bool(re.search(r"\bwheelchair accessible\b", text)) or osm_tags.get("wheelchair") == "yes",
+        "Air conditioning": bool(re.search(r"\bair.condition(?:ing)?\b|\ba/c\b", text)) or osm_tags.get("air_conditioning") == "yes",
+        "Restrooms": bool(re.search(r"\b(restroom|toilet)\b", text)) or osm_tags.get("toilets") == "yes",
+        "Pet-friendly": bool(re.search(r"\bpet.friend(?:ly)?\b", text)) or osm_tags.get("pets") in {"yes", "outside"},
+    }
+    values.update(label for label, present in evidence.items() if present)
+    return sorted(values, key=str.casefold)
+
+
 def issue_cafe_form_csrf_token():
     token = session.get("cafe_form_csrf")
     if not token:
@@ -406,70 +474,100 @@ def home():
     if user.role == "admin":
         return redirect(url_for("admin_dashboard"))
     cafes = visible_cafes().order_by(Cafe.rating.is_(None).asc(), Cafe.rating.desc(), Cafe.name.asc()).limit(8).all()
+    vibe_options = sorted({token for cafe in visible_cafes().all() for token in cafe_vibes(cafe)}, key=str.casefold)
     offers = Offer.query.join(Cafe).filter(Cafe.approval_status == "approved", Cafe.is_active.is_(True),
                                             Offer.approval_status == "approved").order_by(Offer.valid_until.asc()).limit(2).all()
     events = Event.query.join(Cafe).filter(Cafe.approval_status == "approved", Cafe.is_active.is_(True),
                                            Event.approval_status == "approved",
                                            or_(Event.event_date.is_(None), Event.event_date >= date.today()))\
                         .order_by(Event.event_date.asc()).limit(3).all()
-    return render_template("home.html", cafes=cafes, offers=offers, events=events)
+    return render_template("home.html", cafes=cafes, offers=offers, events=events, vibe_options=vibe_options)
 
 
 @app.route("/cafes")
 def cafes():
-    q = visible_cafes()
     search = request.args.get("q", "").strip()
     locality = request.args.get("city", request.args.get("locality", "")).strip()
-    vibe = request.args.get("vibe", "").strip()
-    cuisine = request.args.get("category", request.args.get("cuisine", "")).strip()
     price_range = request.args.get("price_range", "").strip()
-    facility = request.args.get("facility", "").strip()
     max_cost = request.args.get("max_cost", type=int)
     min_rating = request.args.get("rating", type=float)
     sort = request.args.get("sort", "rating")
-    if sort == "match" and max_cost is None:
+    if max_cost is None:
         max_cost = request.args.get("budget", type=int)
-    if search:
-        q = q.filter(db.or_(Cafe.name.ilike(f"%{search}%"), Cafe.locality.ilike(f"%{search}%"), Cafe.address.ilike(f"%{search}%")))
-    if locality:
-        q = q.filter(Cafe.locality.ilike(f"%{locality}%"))
-    if vibe and sort != "match":
-        q = q.filter(Cafe.vibe.ilike(f"%{vibe}%"))
-    if cuisine and sort != "match":
-        q = q.filter(Cafe.cuisine.ilike(f"%{cuisine}%"))
-    if price_range:
-        q = q.filter(db.or_(Cafe.price_range == price_range, Cafe.budget_range == price_range))
-    if facility and sort != "match":
-        q = q.filter(Cafe.facilities.ilike(f"%{facility}%"))
-    if max_cost is not None and sort != "match":
-        q = q.filter(Cafe.avg_cost.isnot(None), Cafe.avg_cost <= max_cost)
-    if min_rating is not None:
-        q = q.filter(Cafe.rating.isnot(None), Cafe.rating >= min_rating)
-    if sort == "match":
-        preferred_vibe = vibe.lower()
-        preferred_cuisine = cuisine.lower()
-        preferred_facility = facility.lower()
-        cafes = q.all()
+    def selected_tokens(name, *legacy_names):
+        values = request.args.getlist(name)
+        if not values:
+            values = [request.args.get(legacy, "") for legacy in legacy_names]
+        return {token for value in values for token in text_tokens(value)}
 
+    requested_vibe = selected_tokens("vibe")
+    requested_cuisine = selected_tokens("category", "cuisine")
+    requested_facilities = selected_tokens("facility", "feature", "features")
+    rows = visible_cafes().options(selectinload(Cafe.sources)).all()
+    filter_values = cafe_filter_values(rows)
+    candidates = rows
+    if search:
+        needle = search.casefold()
+        candidates = [c for c in candidates if needle in " ".join((c.name or "", c.locality or "", c.address or "")).casefold()]
+    if locality:
+        wanted = locality.casefold()
+        candidates = [c for c in candidates if (c.locality or "").casefold() == wanted]
+    if requested_vibe:
+        candidates = [c for c in candidates if requested_vibe & {v.casefold() for v in cafe_vibes(c)}]
+    if requested_cuisine:
+        candidates = [c for c in candidates if requested_cuisine & text_tokens(c.cuisine)]
+    if price_range:
+        wanted = price_range.casefold()
+        candidates = [c for c in candidates if wanted in {(c.price_range or "").casefold(), (c.budget_range or "").casefold()}]
+    if requested_facilities:
+        candidates = [c for c in candidates if requested_facilities <= {v.casefold() for v in cafe_facilities(c)}]
+    excluded_unknown_budget = max_cost is not None
+    if max_cost is not None:
+        candidates = [c for c in candidates if c.avg_cost is not None and c.avg_cost <= max_cost]
+    if min_rating is not None:
+        candidates = [c for c in candidates if c.rating is not None and c.rating >= min_rating]
+
+    match_reasons = {}
+    if sort == "match":
         def match_score(cafe):
-            menu_text = " ".join(item.item_name for category in cafe.categories for item in category.items)
-            text_blob = " ".join((cafe.vibe or "", cafe.description or "", cafe.cuisine or "", cafe.facilities or "", menu_text)).lower()
-            score = 4 if preferred_vibe and preferred_vibe in text_blob else 0
-            score += 3 if max_cost is not None and cafe.avg_cost is not None and cafe.avg_cost <= max_cost else 0
-            score += 2 if preferred_facility and preferred_facility in text_blob else 0
-            score += 3 if preferred_cuisine and preferred_cuisine in text_blob else 0
-            score += (cafe.rating / 5) if cafe.rating is not None else 0
+            score = 4 * bool(requested_vibe & {v.casefold() for v in cafe_vibes(cafe)})
+            score += 3 * bool(requested_cuisine & text_tokens(cafe.cuisine))
+            score += 2 * bool(requested_facilities and requested_facilities <= {v.casefold() for v in cafe_facilities(cafe)})
+            if max_cost is not None and cafe.avg_cost is not None:
+                score += 3 * (1 - cafe.avg_cost / max_cost) if max_cost > 0 else 3
+            score += (cafe.rating or 0) / 5
             return score
 
-        cafes.sort(key=lambda cafe: (match_score(cafe), cafe.rating or 0, cafe.name.casefold()), reverse=True)
-        return render_template("cafes.html", cafes=cafes)
-    if sort == "name":
-        ordering = (Cafe.name.asc(),)
+        candidates.sort(key=lambda c: (-match_score(c), -(c.rating or 0), c.name.casefold(), c.id))
+        for cafe in candidates:
+            reasons = []
+            if requested_vibe & {v.casefold() for v in cafe_vibes(cafe)}: reasons.append("Vibe")
+            if requested_cuisine & text_tokens(cafe.cuisine): reasons.append("Cuisine")
+            if requested_facilities and requested_facilities <= {v.casefold() for v in cafe_facilities(cafe)}: reasons.append("Facilities")
+            if max_cost is not None and cafe.avg_cost is not None: reasons.append("Budget")
+            if not reasons and cafe.rating is not None: reasons.append("Rating")
+            match_reasons[cafe.id] = reasons[:2]
+    elif sort == "name":
+        candidates.sort(key=lambda c: (c.name.casefold(), c.id))
     elif sort == "cost":
-        ordering = (Cafe.avg_cost.is_(None).asc(), Cafe.avg_cost.asc(), Cafe.name.asc())
+        candidates.sort(key=lambda c: (c.avg_cost is None, c.avg_cost or 0, c.name.casefold(), c.id))
     else:
-        ordering = (Cafe.rating.is_(None).asc(), Cafe.rating.desc(), Cafe.name.asc())
-    return render_template("cafes.html", cafes=q.order_by(*ordering).all())
+        sort = "rating"
+        candidates.sort(key=lambda c: (c.rating is None, -(c.rating or 0), c.name.casefold(), c.id))
+    return render_template("cafes.html", cafes=candidates, filter_values=filter_values,
+        selected_vibes=requested_vibe, selected_categories=requested_cuisine,
+        selected_facilities=requested_facilities, excluded_unknown_budget=excluded_unknown_budget,
+        match_reasons=match_reasons, today=date.today(), sort=sort)
+
+
+def cafe_filter_values(rows=None):
+    rows = rows if rows is not None else visible_cafes().options(selectinload(Cafe.sources)).all()
+    def distinct(attr):
+        return sorted({token.strip() for cafe in rows for token in re.split(r"[,;]", getattr(cafe, attr) or "") if token.strip()}, key=str.casefold)
+    return {"city": distinct("locality"), "category": distinct("cuisine"),
+            "vibe": sorted({token for cafe in rows for token in cafe_vibes(cafe)}, key=str.casefold),
+            "facility": sorted({token for cafe in rows for token in cafe_facilities(cafe)}, key=str.casefold),
+            "price_range": sorted({value.strip() for c in rows for value in (c.price_range, c.budget_range) if value and value.strip()}, key=str.casefold)}
 
 
 def serialize_menu_item(item):
@@ -495,10 +593,10 @@ def serialize_cafe(cafe, include_menu=False):
         "price_range": cafe.display_price_range,
         "average_cost_for_two": cafe.avg_cost,
         "vibe": cafe.vibe,
-        "features": cafe.facility_list,
+        "features": cafe_facilities(cafe),
         "opening_hours": cafe.display_hours,
         "contact": cafe.contact,
-        "image": cafe_photo_src(cafe.approved_photos[0]) if cafe.approved_photos else None,
+        "image": cafe_cover(cafe),
     }
     if include_menu:
         data["menu"] = [serialize_menu_item(item) for category in cafe.categories for item in category.items]
@@ -509,12 +607,13 @@ def serialize_cafe(cafe, include_menu=False):
 def discover():
     params = {
         "q": request.args.get("q"),
-        "city": request.args.get("location"),
+        "city": request.args.get("city", request.args.get("location")),
         "category": request.args.get("category"),
         "price_range": request.args.get("price_range"),
         "vibe": request.args.get("vibe"),
-        "facility": request.args.get("feature"),
+        "facility": request.args.get("facility", request.args.get("feature")),
         "max_cost": request.args.get("max_cost"),
+        "rating": request.args.get("rating"),
         "sort": "match",
     }
     return redirect(url_for("cafes", **params))
@@ -601,25 +700,36 @@ def cafe_detail(cafe_id):
 @login_required("student")
 def create_booking(cafe_id):
     cafe = visible_cafes().filter_by(id=cafe_id).first_or_404()
-    if cafe.claim_status != "claimed" or cafe.verification_status != "verified" or not cafe.owner_id:
-        flash("Visit requests are available once a café owner has verified this listing.", "info")
-        return redirect(url_for("cafe_detail", cafe_id=cafe.id))
+    values = {"date": request.form.get("date", ""), "time": request.form.get("time", ""), "party_size": request.form.get("party_size", "2"), "note": request.form.get("note", "")}
+    def invalid():
+        return render_template("cafe_detail.html", cafe=cafe, today_iso=date.today().isoformat(), form_values=values)
     try:
         booking_date = date.fromisoformat(request.form.get("date", ""))
         booking_time = time.fromisoformat(request.form.get("time", ""))
         party_size = int(request.form.get("party_size", "2"))
     except (TypeError, ValueError):
         flash("Choose a valid booking date, time, and group size.", "danger")
-        return redirect(url_for("cafe_detail", cafe_id=cafe.id))
-    if booking_date < date.today() or not 1 <= party_size <= 20:
-        flash("Choose a future date and a group size from 1 to 20.", "danger")
-        return redirect(url_for("cafe_detail", cafe_id=cafe.id))
+        return invalid()
+    if datetime.combine(booking_date, booking_time) <= datetime.now() or not 1 <= party_size <= 20:
+        flash("Choose a future date and time, and a group size from 1 to 20.", "danger")
+        return invalid()
+    hours = opening_time_bounds(cafe.display_hours)
+    requested_minute = booking_time.hour * 60 + booking_time.minute
+    if hours and not any(start <= requested_minute <= end for start, end in hours):
+        flash("Choose a time within the café's listed opening hours.", "danger")
+        return invalid()
+    duplicate = Booking.query.filter_by(cafe_id=cafe.id, user_id=current_user().id, booking_date=booking_date, booking_time=booking_time).filter(Booking.status.in_(["pending", "confirmed"])).first()
+    if duplicate:
+        flash("You already have a pending or confirmed request for this date and time.", "danger")
+        return invalid()
     booking = Booking(cafe_id=cafe.id, user_id=current_user().id, booking_date=booking_date,
                       booking_time=booking_time, party_size=party_size,
                       note=request.form.get("note", "").strip()[:500])
     db.session.add(booking)
-    if cafe.owner_id:
-        notify_user(cafe.owner_id, "booking", "New booking request", f"A booking request was made for {cafe.name}.", url_for("owner_dashboard"))
+    if cafe.owner_id and cafe.claim_status == "claimed" and cafe.verification_status == "verified":
+        notify_user(cafe.owner_id, "booking", "New booking request", f"A booking request was made for {cafe.name}.", url_for("owner_workspace", section="bookings"))
+    else:
+        notify_admins("booking", "Booking request awaiting café ownership", f"A booking request for {cafe.name} is pending until the listing has a verified owner.", url_for("admin_cafes"))
     db.session.commit()
     flash("Your booking request has been sent.", "success")
     return redirect(url_for("bookings"))
@@ -630,8 +740,11 @@ def create_booking(cafe_id):
 def owner_booking_action(booking_id, action):
     booking = get_or_404(Booking, booking_id)
     owns(booking.cafe, require_approved=True)
-    if action not in {"confirm", "reject", "complete"} or booking.status not in {"pending", "confirmed"}:
+    valid = ((booking.status == "pending" and action in {"confirm", "reject"}) or
+             (booking.status == "confirmed" and action == "complete" and booking.booking_date <= date.today()))
+    if not valid:
         abort(400)
+    booking.owner_note = request.form.get("owner_note", "").strip()[:300] or None
     booking.status = {"confirm": "confirmed", "reject": "rejected", "complete": "completed"}[action]
     notify_user(booking.user_id, "booking", f"Booking {booking.status}", f"Your booking for {booking.cafe.name} is {booking.status}.", url_for("bookings"))
     db.session.commit()
@@ -649,7 +762,7 @@ def owner_review_respond(review_id):
     response = request.form.get("owner_response", "").strip()
     if not response or len(response) > 2000:
         flash("Write a response of 1 to 2,000 characters.", "danger")
-        return redirect(url_for("owner_dashboard"))
+        return redirect(url_for("owner_workspace", section="bookings"))
     review.owner_response = response
     review.responded_at = utcnow()
     notify_user(review.user_id, "review", f"A café replied to your review", f"{review.cafe.name} replied to your review.", url_for("cafe_detail", cafe_id=review.cafe_id))
@@ -669,7 +782,7 @@ def cancel_booking(booking_id):
         return redirect(url_for("bookings"))
     booking.status = "cancelled"
     if booking.cafe.owner_id:
-        notify_user(booking.cafe.owner_id, "booking", "Booking cancelled", f"A booking request for {booking.cafe.name} was cancelled.", url_for("owner_dashboard"))
+        notify_user(booking.cafe.owner_id, "booking", "Booking cancelled", f"A booking request for {booking.cafe.name} was cancelled.", url_for("owner_workspace", section="bookings"))
     db.session.commit()
     flash("Your booking was cancelled.", "success")
     return redirect(url_for("bookings"))
@@ -785,14 +898,16 @@ def owner_claim_followup(claim_id):
 
 @app.route("/recommendations")
 def recommendations():
-    return redirect(url_for(
-        "cafes",
-        sort="match",
-        vibe=request.args.get("vibe"),
-        budget=request.args.get("budget"),
-        facility=request.args.get("facility"),
-        category=request.args.get("cuisine"),
-    ))
+    old = request.args
+    def values(current, legacy=None):
+        found = old.getlist(current)
+        return found or (old.getlist(legacy) if legacy else [])
+    params = {"q": old.get("q"), "city": old.get("city", old.get("location")),
+        "category": values("category", "cuisine"), "vibe": values("vibe"),
+        "facility": values("facility", "feature"), "price_range": old.get("price_range"),
+        "max_cost": old.get("max_cost", old.get("budget")), "rating": old.get("rating"),
+        "sort": old.get("sort", "match")}
+    return redirect(url_for("cafes", **params))
 
 
 @app.route("/compare")
@@ -894,9 +1009,8 @@ def profile():
 @app.get("/bookings")
 @login_required("student")
 def bookings():
-    rows = Booking.query.filter_by(user_id=current_user().id)\
-        .order_by(Booking.booking_date.desc(), Booking.booking_time.desc()).all()
-    return render_template("bookings.html", bookings=rows, today=date.today())
+    rows = Booking.query.filter_by(user_id=current_user().id).order_by(Booking.booking_date, Booking.booking_time).all()
+    return render_template("bookings.html", upcoming_bookings=[b for b in rows if b.booking_date >= date.today() and b.status in {"pending", "confirmed"}], past_bookings=[b for b in rows if b not in [] and (b.booking_date < date.today() or b.status in {"rejected", "cancelled", "completed"})], bookings=rows, today=date.today())
 
 
 @app.route("/owner")
@@ -913,7 +1027,8 @@ def owner_dashboard():
     average_rating = round(sum(listed_ratings) / len(listed_ratings), 1) if listed_ratings else None
     bookings = Booking.query.filter(Booking.cafe_id.in_(cafe_ids), Booking.status.in_(["pending", "confirmed"])).order_by(Booking.booking_date, Booking.booking_time).all() if cafe_ids else []
     return render_template("owner_dashboard.html", cafes=cafes, total_views=total_views,
-                           total_bookings=len(bookings),
+                           total_bookings=len(bookings), pending_booking_count=sum(b.status == "pending" for b in bookings),
+                           todays_bookings=[b for b in bookings if b.booking_date == date.today()],
                            total_favourites=sum(len(cafe.favourites) for cafe in manageable),
                            average_rating=average_rating)
 
@@ -955,7 +1070,16 @@ def owner_workspace(section):
         return render_template("owner_cafe_form.html", cafe=cafe, cafes=manageable, selected_cafe=cafe)
     context = {"section": section, "cafes": cafes, "managed_cafes": manageable, "cafe": cafe}
     if section == "bookings":
-        context["bookings"] = Booking.query.filter_by(cafe_id=cafe.id).order_by(Booking.booking_date, Booking.booking_time).all()
+        rows = Booking.query.filter_by(cafe_id=cafe.id).order_by(Booking.booking_date, Booking.booking_time).all()
+        today = date.today()
+        tab = request.args.get("tab", "pending")
+        if tab not in {"pending", "upcoming", "past"}:
+            tab = "pending"
+        context["bookings"] = ([b for b in rows if b.status == "pending"] if tab == "pending" else
+            [b for b in rows if b.status == "confirmed" and b.booking_date >= today] if tab == "upcoming" else
+            [b for b in rows if b.status in {"rejected", "cancelled", "completed"} or b.booking_date < today])
+        context["today"] = today
+        context["booking_tab"] = tab
     elif section == "reviews":
         context["reviews"] = Review.query.filter_by(cafe_id=cafe.id, status="approved").order_by(Review.created_at.desc()).all()
     elif section == "analytics":
@@ -1341,7 +1465,8 @@ def admin_cafes():
 def admin_photos():
     candidates = (CafePhotoCandidate.query.filter_by(status="pending")
                   .order_by(CafePhotoCandidate.created_at.asc()).all())
-    return render_template("admin_photo_review.html", candidates=candidates)
+    review_photos = CafePhoto.query.filter_by(is_approved=False).order_by(CafePhoto.cafe_id, CafePhoto.id).all()
+    return render_template("admin_photo_review.html", candidates=candidates, review_photos=review_photos)
 
 
 @app.post("/admin/photo-candidate/<int:candidate_id>/<action>")
@@ -1588,6 +1713,8 @@ def admin_claim_action(claim_id, action):
         cafe.verification_status = "verified"
         claim.status = "approved"
         claim.active_cafe_id = None
+        for pending_booking in Booking.query.filter_by(cafe_id=cafe.id, status="pending").all():
+            notify_user(claim.claimant_id, "booking", "Pending booking request", f"A booking request is waiting for your response at {cafe.name}.", url_for("owner_workspace", section="bookings", cafe_id=cafe.id))
     elif action == "reject":
         claim.status = "rejected"
         claim.active_cafe_id = None
@@ -1598,7 +1725,7 @@ def admin_claim_action(claim_id, action):
         abort(404)
     claim.reviewed_at = utcnow()
     claim_result = {"approve": "approved", "reject": "rejected"}[action]
-    notify_user(claim.claimant_id, "claim", f"Café claim {claim_result}", f"Your ownership claim for {cafe.name} was {claim_result}.", url_for("owner_dashboard"))
+    notify_user(claim.claimant_id, "claim", f"Café claim {claim_result}", f"Your ownership claim for {cafe.name} was {claim_result}.", url_for("owner_onboarding"))
     db.session.add(ActivityLog(actor_id=current_user().id, action=f"{action}_cafe_claim", entity_type="cafe_claim", entity_id=claim.id,
                                details={"cafe_id": cafe.id, "claimant_id": claim.claimant_id}))
     db.session.commit()

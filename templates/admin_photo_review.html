@@ -8,6 +8,8 @@
     <p>Search results are leads only. Check the original page and confirm that the image actually depicts this café before approval.</p>
   </section>
   <section class="container section">
+    <h2 class="admin-section-title">Existing photos needing review</h2>
+    {% for photo in review_photos %}<article class="admin-row"><div><h3>{{photo.cafe.name}}</h3><p>Unapproved photo · {{photo.image_title or photo.image_url}}</p>{% if photo.source_url %}<a href="{{photo.source_url}}" target="_blank" rel="noopener noreferrer">Review source</a>{% endif %}<img src="{{photo.image_url}}" alt="Unapproved café photo" loading="lazy" style="max-width:260px;max-height:190px;object-fit:contain"></div></article>{% else %}<p class="admin-empty">No existing photos need review.</p>{% endfor %}
     <h2 class="admin-section-title">Waiting for review</h2>
     {% for candidate in candidates %}
       <article class="admin-row align-items-start">

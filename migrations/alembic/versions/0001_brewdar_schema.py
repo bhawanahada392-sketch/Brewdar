@@ -5,7 +5,7 @@ Revises:
 Create Date: 2026-11-18
 """
 from alembic import op
-from flask import current_app
+from migrations.baseline_0001 import metadata
 
 revision = "0001_brewdar_schema"
 down_revision = None
@@ -15,7 +15,7 @@ depends_on = None
 
 def upgrade():
     bind = op.get_bind()
-    current_app.extensions["migrate"].db.metadata.create_all(bind=bind, checkfirst=True)
+    metadata.create_all(bind=bind, checkfirst=True)
     from migrations.public_directory import upgrade as upgrade_legacy_schema
     upgrade_legacy_schema(bind.engine)
 

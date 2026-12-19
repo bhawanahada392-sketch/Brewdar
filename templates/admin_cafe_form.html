@@ -1,38 +1,43 @@
 {% extends 'base.html' %}
-{% block title %}{{ 'Edit' if cafe else 'Add' }} café record{% endblock %}
+{% block title %}{{ 'Edit' if cafe else 'Add' }} cafe record{% endblock %}
 {% block content %}
 <section class="auth-wrap"><div class="auth-card wide">
   <span class="eyebrow">ADMIN DIRECTORY MANAGEMENT</span>
-  <h1>{{ 'Edit café record.' if cafe else 'Add café record.' }}</h1>
+  <h1>{{ 'Edit cafe record.' if cafe else 'Add cafe record.' }}</h1>
   <form method="post" enctype="multipart/form-data">{{ csrf_field() }}
     <input type="hidden" name="cafe_form_csrf" value="{{ cafe_form_csrf_token() }}">
     <div class="form-grid">
-      <div><label>Café name *</label><input class="form-control" name="name" maxlength="140" required value="{{ cafe.name if cafe else '' }}"></div>
-      <div><label>City or locality</label><input class="form-control" name="locality" maxlength="100" value="{{ cafe.locality if cafe else '' }}"></div>
-      <div class="span-2"><label>Full address</label><input class="form-control" name="address" maxlength="240" value="{{ cafe.address if cafe else '' }}"></div>
-      <div><label>Contact number</label><input class="form-control" name="contact" maxlength="160" value="{{ cafe.contact if cafe else '' }}"></div>
-      <div><label>Café category</label><input class="form-control" name="cuisine" maxlength="160" value="{{ cafe.cuisine if cafe else '' }}"></div>
-      <div><label>Price range</label><input class="form-control" name="price_range" maxlength="80" value="{{ cafe.display_price_range if cafe else '' }}"></div>
-      <div><label>Average cost for two (₹)</label><input class="form-control" name="avg_cost" type="number" min="0" step="1" value="{{ cafe.avg_cost if cafe and cafe.avg_cost is not none else '' }}"></div>
-      <div class="span-2"><label>Description</label><textarea class="form-control" name="description" rows="4">{{ cafe.description if cafe else '' }}</textarea></div>
-      <div><label>Opening hours</label><input class="form-control" name="opening_hours" value="{{ cafe.display_hours if cafe else '' }}"></div>
-      <div><label>Google Maps link</label><input class="form-control" name="maps_url" type="url" value="{{ cafe.maps_url if cafe else '' }}"></div>
-      <div><label>Vibe</label><input class="form-control" name="vibe" value="{{ cafe.vibe if cafe else '' }}"></div>
-      <div><label>Features</label><input class="form-control" name="facilities" placeholder="Wi-Fi, AC, outdoor seating, charging points" value="{{ cafe.facilities if cafe else '' }}"></div>
-      <div><label>Website</label><input class="form-control" name="website_url" type="url" value="{{ cafe.website_url if cafe else '' }}"></div>
-      <div><label>Instagram</label><input class="form-control" name="instagram_url" type="url" value="{{ cafe.instagram_url if cafe else '' }}"></div>
-      <div><label>Main photo URL (optional)</label><input class="form-control" name="image_url" type="url" value=""></div>
-      <div><label>Rating (0–5)</label><input class="form-control" name="rating" type="number" min="0" max="5" step="0.1" value="{{ cafe.rating if cafe and cafe.rating is not none else '' }}"></div>
-      <div><label>Rating source</label><input class="form-control" name="rating_source" value="{{ cafe.rating_source if cafe else '' }}"></div>
-      <div><label>Information source</label><input class="form-control" name="info_source" value="{{ cafe.info_source if cafe else '' }}"></div>
-      <div><label>Verification source URL</label><input class="form-control" type="url" name="verification_source_url" value="{{ cafe.verification_source_url if cafe else '' }}"></div>
-      <div><label>Source checked date</label><input class="form-control" type="date" name="verified_date" value="{{ cafe.verified_date.isoformat() if cafe and cafe.verified_date else '' }}"></div>
-      <div class="span-2"><label>Menu information</label><textarea class="form-control" name="menu_info" rows="3">{{ cafe.menu_info if cafe else '' }}</textarea></div>
-      <div class="span-2"><label>Main café photograph</label><input class="form-control" type="file" name="main_photo" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"></div>
-      <div class="span-2"><label>Additional photographs</label><input class="form-control" type="file" name="additional_photos" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple><small class="muted">Up to eight additional images; up to 8 MB total.</small></div>
+      <div><label for="listing-name">Cafe name *</label><input class="form-control" id="listing-name" name="name" maxlength="140" required value="{{ request.form.get('name', (cafe.name or '' if cafe else '')) }}"></div>
+      <div><label for="listing-locality">City or locality</label><input class="form-control" id="listing-locality" name="locality" maxlength="100" value="{{ request.form.get('locality', (cafe.locality or '' if cafe else '')) }}"></div>
+      <div class="span-2"><label for="listing-address">Full address</label><input class="form-control" id="listing-address" name="address" maxlength="240" value="{{ request.form.get('address', (cafe.address or '' if cafe else '')) }}"></div>
+      <div><label for="listing-contact">Contact number</label><input class="form-control" id="listing-contact" name="contact" maxlength="160" value="{{ request.form.get('contact', (cafe.contact or '' if cafe else '')) }}"></div>
+      <div><label for="listing-cuisine">Cafe category</label><input class="form-control" id="listing-cuisine" name="cuisine" maxlength="160" value="{{ request.form.get('cuisine', (cafe.cuisine or '' if cafe else '')) }}"></div>
+      <div><label for="listing-price_range">Price range</label><input class="form-control" id="listing-price_range" name="price_range" maxlength="80" value="{{ request.form.get('price_range', (cafe.display_price_range or '' if cafe else '')) }}"></div>
+      <div><label for="listing-avg_cost">Average cost for two (₹)</label><input class="form-control" id="listing-avg_cost" name="avg_cost" max="2147483647" type="number" min="0" step="1" value="{{ request.form.get('avg_cost', (cafe.avg_cost if cafe and cafe.avg_cost is not none else '')) }}"></div>
+      <div class="span-2"><label for="listing-description">Description</label><textarea class="form-control" id="listing-description" name="description" rows="4">{{ request.form.get('description', (cafe.description or '' if cafe else '')) }}</textarea></div>
+      <div><label for="listing-opening_hours">Opening hours</label><input class="form-control" id="listing-opening_hours" name="opening_hours" value="{{ request.form.get('opening_hours', (cafe.display_hours or '' if cafe else '')) }}"></div>
+      <div><label for="listing-email">Business email</label><input class="form-control" type="email" maxlength="160" id="listing-email" name="email" value="{{ request.form.get('email', (cafe.email or '' if cafe else '')) }}"></div>
+      {% for field, label, limit in [('latitude','Latitude',90),('longitude','Longitude',180)] %}
+      <div><label for="pin-{{ field }}">{{ label }}</label><input id="pin-{{ field }}" class="form-control" type="number" step="any" min="-{{limit}}" max="{{limit}}" name="{{field}}" value="{{ request.form.get(field, (cafe|attr(field) if cafe and cafe|attr(field) is not none else '')) }}"></div>
+      {% endfor %}
+      <div><label for="listing-maps_url">Google Maps link</label><input class="form-control" id="listing-maps_url" name="maps_url" type="url" value="{{ request.form.get('maps_url', (cafe.maps_url or '' if cafe else '')) }}"></div>
+      <div><label for="listing-vibe">Vibe</label><input class="form-control" id="listing-vibe" name="vibe" value="{{ request.form.get('vibe', (cafe.vibe or '' if cafe else '')) }}"></div>
+      <div><label for="listing-facilities">Features</label><input class="form-control" id="listing-facilities" name="facilities" placeholder="Wi-Fi, AC, outdoor seating, charging points" value="{{ request.form.get('facilities', (cafe.facilities or '' if cafe else '')) }}"></div>
+      <div><label for="listing-website_url">Website</label><input class="form-control" id="listing-website_url" name="website_url" type="url" value="{{ request.form.get('website_url', (cafe.website_url or '' if cafe else '')) }}"></div>
+      <div><label for="listing-instagram_url">Instagram</label><input class="form-control" id="listing-instagram_url" name="instagram_url" type="url" value="{{ request.form.get('instagram_url', (cafe.instagram_url or '' if cafe else '')) }}"></div>
+      <div><label for="listing-image_url">Main photo URL (optional)</label><input class="form-control" id="listing-image_url" name="image_url" type="url" value="{{ request.form.get('image_url', ('')) }}"></div>
+      <div><label for="listing-rating">Rating (0–5)</label><input class="form-control" id="listing-rating" name="rating" type="number" min="0" max="5" step="0.1" value="{{ request.form.get('rating', (cafe.rating if cafe and cafe.rating is not none else '')) }}"></div>
+      <div><label for="listing-rating_source">Rating source</label><input class="form-control" id="listing-rating_source" name="rating_source" value="{{ request.form.get('rating_source', (cafe.rating_source or '' if cafe else '')) }}"></div>
+      <div><label for="listing-info_source">Information source</label><input class="form-control" id="listing-info_source" name="info_source" value="{{ request.form.get('info_source', (cafe.info_source or '' if cafe else '')) }}"></div>
+      <div><label for="listing-verification_source_url">Verification source URL</label><input class="form-control" type="url" id="listing-verification_source_url" name="verification_source_url" value="{{ request.form.get('verification_source_url', (cafe.verification_source_url or '' if cafe else '')) }}"></div>
+      <div><label for="listing-verified_date">Source checked date</label><input class="form-control" type="date" id="listing-verified_date" name="verified_date" value="{{ request.form.get('verified_date', (cafe.verified_date.isoformat() if cafe and cafe.verified_date else '')) }}"></div>
+      <div class="span-2"><label for="listing-menu_info">Menu information</label><textarea class="form-control" id="listing-menu_info" name="menu_info" rows="3">{{ request.form.get('menu_info', (cafe.menu_info or '' if cafe else '')) }}</textarea></div>
+      <div class="span-2"><label for="listing-main_photo">Main cafe photograph</label><input class="form-control" type="file" aria-label="Main Photo" id="listing-main_photo" name="main_photo" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"></div>
+      <div class="span-2"><label for="listing-additional_photos">Additional photographs</label><input class="form-control" type="file" aria-label="Additional Photos" id="listing-additional_photos" name="additional_photos" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple><small class="muted">Up to eight additional images; up to 8 MB total.</small></div>
       {% if cafe and cafe.photos %}<div class="span-2"><label>Current photographs</label><div class="photo-gallery">{% for photo in cafe.photos %}<img src="{{ cafe_photo_src(photo) }}" alt="Photo of {{ cafe.name }}">{% endfor %}</div></div>{% endif %}
     </div>
-    <button class="btn btn-coffee w-100 mt-4">{{ 'Save café' if cafe else 'Add Café' }}</button>
+    <button class="btn btn-coffee w-100 mt-4">{{ 'Save cafe' if cafe else 'Add cafe' }}</button>
   </form>
 </div></section>
+<script defer src="{{ url_for('static', filename='listing-forms.js') }}"></script>
 {% endblock %}

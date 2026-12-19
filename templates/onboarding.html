@@ -1,0 +1,42 @@
+{% extends 'base.html' %}
+{% import '_student_fields.html' as fields with context %}
+{% block title %}Question {{ step }} of 5 · Your profile{% endblock %}
+{% block content %}
+<section class="container section account-page">
+  <div class="account-heading">
+    <span class="eyebrow">Question {{ step }} of 5</span>
+    <h1>{{ questions[step - 1] }}</h1>
+    {% if step <= 2 %}
+      <p>Only you can see this answer. It won’t affect your recommendations.</p>
+    {% elif step == 5 %}
+      <p>{{ 'Keep your current photo' if prefs.photo_name else 'Keep the default avatar' }} or preview a new photo before finishing.</p>
+    {% endif %}
+    <div class="progress" style="background-color:var(--auth-sand)" role="progressbar" aria-label="Profile progress" aria-valuenow="{{ step }}" aria-valuemin="0" aria-valuemax="5">
+      <div class="progress-bar" style="width:{{ step * 20 }}%"></div>
+    </div>
+  </div>
+  <div class="account-card">
+    <form method="post" data-student-form id="question"{% if step == 5 %} enctype="multipart/form-data"{% endif %}>
+      {{ csrf_field() }}
+      {% if step == 1 %}{{ fields.choice('gender', 'Gender', genders, prefs.gender) }}
+      {% elif step == 2 %}{{ fields.choice('age_group', 'Age group', ages, prefs.age_group) }}
+      {% elif step == 3 %}{{ fields.budget() }}
+      {% elif step == 4 %}{{ fields.tastes() }}
+      {% else %}{{ fields.photo() }}{% endif %}
+      <div class="d-flex flex-wrap align-items-center gap-2 mt-4">
+        {% if step == 1 %}
+          <a class="btn btn-outline-coffee" href="{{ url_for('profile') }}">Back</a>
+        {% else %}
+          <button type="submit" class="btn btn-outline-coffee" name="action" value="back" form="navigation" formnovalidate>Back</button>
+        {% endif %}
+        <button class="btn btn-outline-coffee" name="action" value="skip" type="submit" form="navigation" formnovalidate>Skip</button>
+        <button class="btn btn-coffee ms-auto" type="submit" name="action" value="{{ 'finish' if step == 5 else 'next' }}">{{ 'Finish' if step == 5 else 'Next' }}</button>
+      </div>
+    </form>
+    <form id="navigation" method="post" data-student-form>{{ csrf_field() }}</form>
+    <p class="small mt-3 mb-0">Skip ends setup and takes you home. To pause, leave this page and resume from Profile.</p>
+    <span class="small" data-save-status role="status"></span>
+  </div>
+</section>
+<script src="{{ url_for('static', filename='student-profile.js') }}" defer></script>
+{% endblock %}

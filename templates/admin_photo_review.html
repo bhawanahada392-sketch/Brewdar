@@ -5,11 +5,15 @@
   <section class="page-hero container">
     <span class="eyebrow">IMAGE MODERATION</span>
     <h1>Photo candidates.</h1>
-    <p>Search results are leads only. Check the original page and confirm that the image actually depicts this café before approval.</p>
+    <p>Search results are leads only. Check the original page and confirm that the image actually depicts this cafe before approval.</p>
   </section>
   <section class="container section">
     <h2 class="admin-section-title">Existing photos needing review</h2>
-    {% for photo in review_photos %}<article class="admin-row"><div><h3>{{photo.cafe.name}}</h3><p>Unapproved photo · {{photo.image_title or photo.image_url}}</p>{% if photo.source_url %}<a href="{{photo.source_url}}" target="_blank" rel="noopener noreferrer">Review source</a>{% endif %}<img src="{{photo.image_url}}" alt="Unapproved café photo" loading="lazy" style="max-width:260px;max-height:190px;object-fit:contain"></div></article>{% else %}<p class="admin-empty">No existing photos need review.</p>{% endfor %}
+    {% for photo in review_photos %}<article class="admin-row"><div><h3>{{photo.cafe.name}}</h3><p>Unapproved photo · {{photo.image_title or photo.image_url}}</p>{% if photo.source_url %}<a href="{{photo.source_url}}" target="_blank" rel="noopener noreferrer">Review source</a>{% endif %}<img src="{{cafe_photo_src(photo)}}" alt="Unapproved cafe photo" loading="lazy" style="max-width:min(260px,100%);max-height:190px;object-fit:contain"></div>
+<div class="admin-actions">{% for action in ['approve','reject'] %}
+<form method="post" data-confirm="{{ action|title }} this photo?" action="{{ url_for('admin_gallery_photo',photo_id=photo.id,action=action) }}">
+{{ csrf_field() }}<button class="btn btn-sm {{ 'btn-coffee' if action == 'approve' else 'btn-outline-danger' }}">{{ action|title }} photo</button></form>
+{% endfor %}</div></article>{% else %}<p class="admin-empty">No existing photos need review.</p>{% endfor %}
     <h2 class="admin-section-title">Waiting for review</h2>
     {% for candidate in candidates %}
       <article class="admin-row align-items-start">
@@ -25,7 +29,7 @@
               {% if candidate.source_url %}<p><a href="{{ candidate.source_url }}" target="_blank" rel="noopener noreferrer">Open original image page</a></p>{% endif %}
             </div>
           </div>
-          <form method="post" action="{{ url_for('admin_photo_candidate_action', candidate_id=candidate.id, action='approve') }}" class="mt-3">
+          <form method="post" data-confirm="Confirm this photo decision?" action="{{ url_for('admin_photo_candidate_action', candidate_id=candidate.id, action='approve') }}" class="mt-3">
             {{ csrf_field() }}
             <div class="row g-2">
               <div class="col-md-6"><label class="form-label">Image URL</label><input class="form-control" name="image_url" value="{{ candidate.image_url }}" maxlength="500" required></div>
@@ -35,14 +39,14 @@
               <div class="col-md-4"><label class="form-label">Licence URL</label><input class="form-control" name="licence_url" value="{{ candidate.licence_url or '' }}" maxlength="500" required></div>
               <div class="col-md-8"><label class="form-label">Attribution text</label><input class="form-control" name="attribution" value="{{ candidate.attribution or '' }}" maxlength="500"></div>
               <div class="col-md-4 d-flex flex-column justify-content-end">
-                <label><input type="checkbox" name="confirm_match" value="yes" required> I verified this is the named café.</label>
+                <label><input type="checkbox" name="confirm_match" value="yes" required> I verified this is the named cafe.</label>
                 <label><input type="checkbox" name="confirm_licence" value="yes" required> I checked the licence and reuse conditions.</label>
                 <label><input type="checkbox" name="is_primary" value="yes"> Set as primary photo</label>
               </div>
             </div>
             <button class="btn btn-sm btn-success mt-2">Approve photograph</button>
           </form>
-          <form method="post" action="{{ url_for('admin_photo_candidate_action', candidate_id=candidate.id, action='reject') }}" class="mt-2">{{ csrf_field() }}<button class="btn btn-sm btn-outline-danger">Reject candidate</button></form>
+          <form method="post" data-confirm="Confirm this photo decision?" action="{{ url_for('admin_photo_candidate_action', candidate_id=candidate.id, action='reject') }}" class="mt-2">{{ csrf_field() }}<button class="btn btn-sm btn-outline-danger">Reject candidate</button></form>
         </div>
       </article>
     {% else %}
@@ -50,4 +54,5 @@
     {% endfor %}
   </section>
 </div>
+<script defer src="{{ url_for('static', filename='listing-forms.js') }}"></script>
 {% endblock %}

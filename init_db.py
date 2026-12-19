@@ -1,4 +1,5 @@
 """Initialize the configured MySQL schema and import the verified Kota CSV."""
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -32,6 +33,10 @@ def create_database_if_missing():
 
 
 def initialize_database():
+    # database.py uses MYSQL_* while app.py gives DATABASE_URL precedence.
+    # Refuse split targets before making any changes or starting a subprocess.
+    if os.environ.get("DATABASE_URL"):
+        raise ValueError("Unset DATABASE_URL and configure MYSQL_* before running init_db.py.")
     database_name, created = create_database_if_missing()
     print(f"MySQL database `{database_name}` {'created' if created else 'already exists'}.")
     subprocess.run(

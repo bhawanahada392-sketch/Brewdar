@@ -76,3 +76,22 @@ document.querySelectorAll('[data-spotlight-root]').forEach((spotlightRoot) => {
   target.y = current.y = spotlightImage.clientHeight * 0.5;
   raf = requestAnimationFrame(animate);
 });
+
+document.querySelectorAll('form[data-recovery]').forEach((form) => {
+  const button = form.querySelector('button[type="submit"]');
+  const status = document.querySelector('[data-recovery-status]');
+  form.addEventListener('submit', (event) => {
+    if (button.disabled) {
+      event.preventDefault();
+      return;
+    }
+    button.disabled = true;
+    form.setAttribute('aria-busy', 'true');
+    status.textContent = form.elements.email ? 'Requesting a link…' : 'Saving your password…';
+  });
+  window.addEventListener('pageshow', () => {
+    button.disabled = false;
+    form.removeAttribute('aria-busy');
+    status.textContent = '';
+  });
+});

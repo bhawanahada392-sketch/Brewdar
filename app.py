@@ -9,18 +9,24 @@ import uuid
 import re
 from datetime import date, datetime, time
 from datetime import timedelta
-from functools import wraps
+import click
 from urllib.parse import urlparse
 from sqlalchemy import or_
 from sqlalchemy.orm import selectinload
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from sqlalchemy.engine import URL
 from dotenv import load_dotenv
 from flask_migrate import Migrate
 from flask import Flask, render_template, request, redirect, url_for, session, flash, abort, Response, jsonify
 from markupsafe import Markup, escape
-from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.security import generate_password_hash
+from auth import (OWNER_SECTIONS, authenticate, configure_auth, current_user, issue_link,
+                  landing, managed_cafes, revoke_current, safe_next, start_session, valid_email)
 from werkzeug.utils import secure_filename
+import student_profiles as profiles
+from models import StudentProfile, ListingChange, ListingImage
+import listing_review as listings
+import booking_inventory as inventory
 from models import (db, User, Cafe, CafeClaim, CafePhoto, MenuCategory, MenuItem, Favourite,
                     Offer, Event, Review, Notification, Booking, CafeView, ActivityLog,
                     MenuImport, MenuImportItem, ContactMessage, CafePhotoCandidate, utcnow)
@@ -30,7 +36,8 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 app = Flask(__name__)
 runtime_environment = os.environ.get("FLASK_ENV", "development").lower()
 configured_secret = os.environ.get("SECRET_KEY")
-if runtime_environment == "production" and not configured_secret:
+if runtime_environment == "production" and (not configured_secret or len(configured_secret) < 32
+        or configured_secret == "replace-with-a-long-random-value"):
     raise RuntimeError("Set SECRET_KEY in the environment before running Brewdar in production.")
 database_url = os.environ.get("DATABASE_URL") or URL.create(
                       "mysql+mysqlconnector",
@@ -44,6 +51,7 @@ app.config.update(SECRET_KEY=configured_secret or secrets.token_urlsafe(48),
                   SQLALCHEMY_DATABASE_URI=database_url,
                   SQLALCHEMY_TRACK_MODIFICATIONS=False,
                   SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True},
+                  SESSION_COOKIE_NAME=os.getenv("BREWDAR_COOKIE_NAME", "session"),
                   SESSION_COOKIE_HTTPONLY=True,
                   SESSION_COOKIE_SAMESITE="Lax",
                   SESSION_COOKIE_SECURE=runtime_environment == "production",
@@ -52,9 +60,10 @@ app.config.update(SECRET_KEY=configured_secret or secrets.token_urlsafe(48),
                   CAFE_UPLOAD_FOLDER=os.path.join(BASE_DIR, "static", "uploads", "cafes"),
                   MAX_CONTENT_LENGTH=8 * 1024 * 1024)
 db.init_app(app)
+app.cli.add_command(inventory.configure_booking)
+configure_auth(app, runtime_environment == "production")
 migrate = Migrate(app, db, directory=os.path.join(BASE_DIR, "migrations", "alembic"))
 os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
-ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 CLAIM_EVIDENCE_FOLDER = os.path.join(BASE_DIR, "instance", "private_claim_evidence")
 os.makedirs(CLAIM_EVIDENCE_FOLDER, exist_ok=True)
 
@@ -80,14 +89,23 @@ def save_claim_evidence(upload):
     return filename
 
 
-def current_user():
-    user_id = session.get("user_id")
-    return db.session.get(User, user_id) if user_id else None
+@app.after_request
+def private_responses(response):
+    if request.endpoint != "static":
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = (
+            "no-referrer" if request.endpoint in {"reset_password", "forgot_password"} else "same-origin")
+    return response
+
+
+@app.template_test("current_or_undated")
+def current_or_undated(day):
+    return day is None or day >= date.today()
 
 
 @app.context_processor
 def inject_user():
-    return {"current_user": current_user(), "cafe_photo_src": cafe_photo_src, "cafe_cover": cafe_cover,
+    return {"listing_fields": listings.FIELDS, "current_user": current_user(), "cafe_photo_src": cafe_photo_src, "cafe_cover": cafe_cover,
             "cafe_facilities": cafe_facilities,
             "owner_section": request.view_args.get("section", "overview") if request.view_args and current_user() and current_user().role == "owner" else "overview",
             "cafe_form_csrf_token": issue_cafe_form_csrf_token,
@@ -123,29 +141,30 @@ def notify_admins(kind, title, body, link_url=None):
         notify_user(admin.id, kind, title, body, link_url)
 
 
-@app.before_request
-def csrf_protect_mutations():
-    if request.method != "POST":
-        return None
-    expected = session.get("csrf_token", "")
-    submitted = request.form.get("csrf_token", "") or request.headers.get("X-CSRFToken", "")
-    if not expected or not submitted or not hmac.compare_digest(expected, submitted):
-        abort(400, description="The form expired or its security token is missing. Reload and try again.")
-
-
 def login_required(role=None):
+    """Mark views for the central access check, which runs before form parsing."""
     def decorator(fn):
-        @wraps(fn)
-        def wrapped(*args, **kwargs):
-            user = current_user()
-            if not user:
-                flash("Please log in to continue.", "warning")
-                return redirect(url_for("login", next=request.path))
-            if role and user.role != role:
-                abort(403)
-            return fn(*args, **kwargs)
-        return wrapped
+        fn.required_role = role
+        return fn
     return decorator
+
+
+@app.before_request
+def enforce_access():
+    view = app.view_functions.get(request.endpoint)
+    if hasattr(view, "required_role"):
+        user = current_user()
+        if not user:
+            flash("Please log in to continue.", "warning")
+            target = request.full_path.rstrip("?") if request.method == "GET" else None
+            return redirect(url_for("login", next=target))
+        if view.required_role and user.role != view.required_role:
+            abort(403)
+    if request.method == "POST":
+        expected = session.get("csrf_token", "")
+        submitted = request.form.get("csrf_token", "") or request.headers.get("X-CSRFToken", "")
+        if not expected or not submitted.isascii() or not hmac.compare_digest(expected, submitted):
+            abort(400, description="The form expired or its security token is missing. Reload and try again.")
 
 
 def visible_cafes():
@@ -159,11 +178,17 @@ def get_or_404(model, record_id):
     return record
 
 
-def owns(cafe, require_approved=False):
+def owns(cafe):
     user = current_user()
-    if not user or (user.role != "admin" and cafe.owner_id != user.id):
+    if (not user or user.role != "owner" or cafe.owner_id != user.id or not cafe.is_active
+            or cafe.approval_status != "approved" or cafe.claim_status != "claimed"
+            or cafe.verification_status != "verified"):
         abort(403)
-    if require_approved and user.role != "admin" and (cafe.approval_status != "approved" or cafe.claim_status != "claimed" or cafe.verification_status != "verified"):
+
+
+def owns_draft(draft):
+    owns(draft.cafe)
+    if draft.owner_id != current_user().id:
         abort(403)
 
 
@@ -171,12 +196,16 @@ def safe_external_url(value):
     value = (value or "").strip()
     if not value:
         return None
-    parsed = urlparse(value)
-    return value if parsed.scheme in {"http", "https"} and parsed.netloc else None
-
-
-def safe_next(value):
-    return value if value and value.startswith("/") and not value.startswith("//") else None
+    if len(value) > 500 or re.search(r"[\\\s\x00-\x1f]", value):
+        return None
+    try:
+        parsed = urlparse(value)
+        _ = parsed.port
+        if parsed.scheme in {"http", "https"} and parsed.hostname and not parsed.username:
+            return value
+    except ValueError:
+        pass
+    return None
 
 
 def same_cafe_identity(name_a, address_a, locality_a, name_b, address_b, locality_b):
@@ -194,14 +223,15 @@ def same_cafe_identity(name_a, address_a, locality_a, name_b, address_b, localit
 
 
 def cafe_duplicate(name, address=None, locality=None, skip_id=None):
-    candidates = Cafe.query.filter(db.func.lower(Cafe.name) == name.strip().lower())
+    candidates = Cafe.query.filter(db.func.lower(Cafe.name) == name.strip().lower(),
+                                   or_(Cafe.approval_status != "rejected", Cafe.is_active.is_(False)))
     if skip_id:
         candidates = candidates.filter(Cafe.id != skip_id)
     return next((cafe for cafe in candidates.all()
                  if same_cafe_identity(name, address, locality, cafe.name, cafe.address, cafe.locality)), None)
 
 
-def cafe_form_values():
+def cafe_form_values(cafe=None):
     name = request.form.get("name", "").strip()
     locality = request.form.get("city", request.form.get("locality", "")).strip() or None
     address = request.form.get("address", "").strip() or None
@@ -211,18 +241,20 @@ def cafe_form_values():
     opening_hours = request.form.get("opening_hours", "").strip() or None
     facilities = request.form.get("features", request.form.get("facilities", "")).strip() or None
     raw_cost = request.form.get("avg_cost", "").strip()
+    if cafe and "name" not in request.form:
+        name = cafe.name
     if not name or len(name) > 140:
-        raise ValueError("Enter a café name of 1–140 characters.")
+        raise ValueError("Enter a cafe name of 1–140 characters.")
     if locality and len(locality) > 100:
         raise ValueError("City or locality must be 100 characters or fewer.")
     if address and len(address) > 240:
         raise ValueError("Address must be 240 characters or fewer.")
     if contact and len(contact) > 160:
         raise ValueError("Contact number must be 160 characters or fewer.")
-    if contact and (not re.fullmatch(r"[0-9+().\-\s]{5,32}", contact) or sum(char.isdigit() for char in contact) < 5):
+    if contact and (not re.fullmatch(r"[0-9+()./\-\s]{5,64}", contact) or sum(char.isdigit() for char in contact) < 5):
         raise ValueError("Enter a valid contact number using digits and common phone punctuation.")
     if category and len(category) > 160:
-        raise ValueError("Café category must be 160 characters or fewer.")
+        raise ValueError("Cafe category must be 160 characters or fewer.")
     if price_range and len(price_range) > 80:
         raise ValueError("Price range must be 80 characters or fewer.")
     vibe = request.form.get("vibe", "").strip() or None
@@ -233,8 +265,8 @@ def cafe_form_values():
             avg_cost = int(raw_cost)
         except ValueError as exc:
             raise ValueError("Average cost must be a whole number in INR.") from exc
-        if avg_cost < 0:
-            raise ValueError("Average cost cannot be negative.")
+        if not 0 <= avg_cost <= 2147483647:
+            raise ValueError("Enter a non-negative cost within the supported range.")
     else:
         avg_cost = None
 
@@ -254,17 +286,33 @@ def cafe_form_values():
         "contact": contact,
         "cuisine": category,
         "price_range": price_range,
-        "budget_range": price_range,
+        "budget_range": (price_range or "")[:40] or None,
         "avg_cost": avg_cost,
         "facilities": facilities,
         "vibe": vibe,
         "opening_hours": opening_hours,
-        "open_hours": opening_hours,
+        "open_hours": (opening_hours or "")[:120] or None,
         "maps_url": optional_url("maps_link", "maps_url"),
         "website_url": optional_url("website_url"),
         "instagram_url": optional_url("instagram_url"),
     }
-    if "rating" in request.form:
+    if len(values["description"] or "") > 5000 or len(facilities or "") > 2000 or len(opening_hours or "") > 500:
+        raise ValueError("Use up to 5,000 characters for the description, 2,000 for features and 500 for hours.")
+    email = request.form.get("email", "").strip().lower()
+    if email and not valid_email(email):
+        raise ValueError("Enter a valid business email.")
+    values["email"] = email or None
+    if "latitude" in request.form or "longitude" in request.form:
+        lat, lon = (request.form.get(k, "").strip() for k in ("latitude", "longitude"))
+        if lat or lon:
+            try:
+                lat, lon = float(lat), float(lon)
+                if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                    raise ValueError
+            except ValueError:
+                raise ValueError("Enter both map coordinates in degrees or leave both blank.")
+        values.update(latitude=lat if lat != "" else None, longitude=lon if lon != "" else None)
+    if current_user().role == "admin" and "rating" in request.form:
         raw_rating = request.form.get("rating", "").strip()
         try:
             rating = float(raw_rating) if raw_rating else None
@@ -273,8 +321,16 @@ def cafe_form_values():
         if rating is not None and not 0 <= rating <= 5:
             raise ValueError("Rating must be between 0 and 5.")
         values["rating"] = rating
-    if "menu_info" in request.form:
+    if current_user().role == "admin" and "menu_info" in request.form:
         values["menu_info"] = request.form.get("menu_info", "").strip() or None
+    if len(values.get("menu_info") or "") > 10000:
+        raise ValueError("Use up to 10,000 characters for menu information.")
+    # A partial form must not clear unrelated fields.
+    if cafe:
+        for key in listings.FIELDS:
+            if key not in request.form and not any(
+                    alias in request.form and target == key for alias, target in listings.ALIASES.items()):
+                values[key] = getattr(cafe, key)
     return values
 
 
@@ -284,26 +340,6 @@ def remove_saved_uploads(paths):
             os.remove(path)
         except OSError:
             app.logger.warning("Could not remove incomplete café photo %s", os.path.basename(path))
-
-
-def allowed_file(filename):
-    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
-
-
-def valid_image_upload(upload):
-    """Validate both the allowed filename suffix and the actual file signature."""
-    if not upload or not upload.filename or not allowed_file(upload.filename):
-        return False
-    extension = secure_filename(upload.filename).rsplit(".", 1)[-1].lower()
-    header = upload.stream.read(12)
-    upload.stream.seek(0)
-    if extension in {"jpg", "jpeg"}:
-        return header.startswith(b"\xff\xd8\xff")
-    if extension == "png":
-        return header.startswith(b"\x89PNG\r\n\x1a\n")
-    if extension == "webp":
-        return header[:4] == b"RIFF" and header[8:12] == b"WEBP"
-    return False
 
 
 def cafe_photo_src(photo_or_path):
@@ -393,7 +429,7 @@ def issue_cafe_form_csrf_token():
 def validate_cafe_form_csrf():
     expected = session.get("cafe_form_csrf", "")
     submitted = request.form.get("cafe_form_csrf", "")
-    if not expected or not submitted or not hmac.compare_digest(expected, submitted):
+    if not expected or not submitted.isascii() or not hmac.compare_digest(expected, submitted):
         abort(400)
 
 
@@ -402,11 +438,9 @@ def save_cafe_photo_uploads(cafe, main_photo=None, additional_photos=(), fallbac
     if main_photo and main_photo.filename:
         uploads.append(main_photo)
     uploads.extend(photo for photo in additional_photos if photo and photo.filename)
-    if len(uploads) > 9:
+    if len(uploads) - int(bool(main_photo and main_photo.filename)) > 8:
         raise ValueError("Upload no more than one main photo and eight additional photos.")
-    for upload in uploads:
-        if not valid_image_upload(upload):
-            raise ValueError("Choose JPG, JPEG, PNG, or WEBP image files with valid image content.")
+    cleaned = [listings.clean_image(upload) for upload in uploads]
 
     if main_photo and main_photo.filename:
         for existing_photo in cafe.photos:
@@ -425,14 +459,11 @@ def save_cafe_photo_uploads(cafe, main_photo=None, additional_photos=(), fallbac
     saved_files = []
     try:
         for index, upload in enumerate(uploads):
-            safe_original = secure_filename(upload.filename)
-            extension = os.path.splitext(safe_original)[1].lower()
-            if not extension:
-                extension = "." + upload.filename.rsplit(".", 1)[1].lower()
-            filename = f"{uuid.uuid4().hex}{extension}"
+            filename = f"{uuid.uuid4().hex}.jpg"
             destination = os.path.join(cafe_directory, filename)
-            upload.save(destination)
-            saved_files.append(destination)
+            with open(destination, "xb") as output:
+                saved_files.append(destination)
+                output.write(cleaned[index])
             relative_path = f"{relative_directory}/{filename}"
             is_main = bool(upload is main_photo and main_photo and main_photo.filename)
             if not has_main_photo and index == 0:
@@ -469,14 +500,12 @@ def home():
     user = current_user()
     if user is None:
         return redirect(url_for("login"))
-    if user.role == "owner":
-        return redirect(url_for("owner_dashboard"))
-    if user.role == "admin":
-        return redirect(url_for("admin_dashboard"))
+    if user.role != "student":
+        return redirect(landing(user))
     cafes = visible_cafes().order_by(Cafe.rating.is_(None).asc(), Cafe.rating.desc(), Cafe.name.asc()).limit(8).all()
     vibe_options = sorted({token for cafe in visible_cafes().all() for token in cafe_vibes(cafe)}, key=str.casefold)
     offers = Offer.query.join(Cafe).filter(Cafe.approval_status == "approved", Cafe.is_active.is_(True),
-                                            Offer.approval_status == "approved").order_by(Offer.valid_until.asc()).limit(2).all()
+                                            Offer.approval_status == "approved", or_(Offer.valid_until.is_(None), Offer.valid_until >= date.today())).order_by(Offer.valid_until.asc()).limit(2).all()
     events = Event.query.join(Cafe).filter(Cafe.approval_status == "approved", Cafe.is_active.is_(True),
                                            Event.approval_status == "approved",
                                            or_(Event.event_date.is_(None), Event.event_date >= date.today()))\
@@ -596,6 +625,9 @@ def serialize_cafe(cafe, include_menu=False):
         "features": cafe_facilities(cafe),
         "opening_hours": cafe.display_hours,
         "contact": cafe.contact,
+        "maps_url": cafe.maps_url, "latitude": cafe.latitude, "longitude": cafe.longitude,
+        "email": cafe.email, "info_source": cafe.info_source,
+        "verified_date": cafe.verified_date.isoformat() if cafe.verified_date else None,
         "image": cafe_cover(cafe),
     }
     if include_menu:
@@ -657,7 +689,7 @@ def api_cafes():
 def api_cafe(cafe_id):
     cafe = visible_cafes().filter_by(id=cafe_id).first()
     if cafe is None:
-        return jsonify(error="Café not found."), 404
+        return jsonify(error="Cafe not found."), 404
     return jsonify(cafe=serialize_cafe(cafe, include_menu=True))
 
 
@@ -665,7 +697,7 @@ def api_cafe(cafe_id):
 def api_cafe_menu(cafe_id):
     cafe = visible_cafes().filter_by(id=cafe_id).first()
     if cafe is None:
-        return jsonify(error="Café not found."), 404
+        return jsonify(error="Cafe not found."), 404
     return jsonify(cafe_id=cafe.id, menu=[serialize_menu_item(item) for category in cafe.categories for item in category.items])
 
 
@@ -682,7 +714,7 @@ def cafe_detail(cafe_id):
         if rating and 1 <= rating <= 5:
             existing = Review.query.filter_by(cafe_id=cafe.id, user_id=user.id).first()
             if existing:
-                flash("You have already reviewed this café.", "warning")
+                flash("You have already reviewed this cafe.", "warning")
                 return redirect(url_for("cafe_detail", cafe_id=cafe.id))
             review = Review(cafe_id=cafe.id, user_id=user.id, rating=rating,
                             body=request.form.get("body", "").strip(), status="pending")
@@ -693,32 +725,38 @@ def cafe_detail(cafe_id):
         return redirect(url_for("cafe_detail", cafe_id=cafe.id))
     db.session.add(CafeView(cafe_id=cafe.id, viewer_id=current_user().id if current_user() else None))
     db.session.commit()
-    return render_template("cafe_detail.html", cafe=cafe, today_iso=date.today().isoformat())
+    return render_template("cafe_detail.html", cafe=cafe, today_iso=inventory.now().date().isoformat())
 
 
 @app.post("/cafe/<int:cafe_id>/booking")
 @login_required("student")
 def create_booking(cafe_id):
-    cafe = visible_cafes().filter_by(id=cafe_id).first_or_404()
+    cafe = inventory.lock_cafe(cafe_id)
+    if not cafe or not cafe.is_active or cafe.approval_status != "approved":
+        abort(404)
     values = {"date": request.form.get("date", ""), "time": request.form.get("time", ""), "party_size": request.form.get("party_size", "2"), "note": request.form.get("note", "")}
     def invalid():
-        return render_template("cafe_detail.html", cafe=cafe, today_iso=date.today().isoformat(), form_values=values)
+        return render_template("cafe_detail.html", cafe=cafe, today_iso=inventory.now().date().isoformat(), form_values=values)
     try:
         booking_date = date.fromisoformat(request.form.get("date", ""))
-        booking_time = time.fromisoformat(request.form.get("time", ""))
+        if not re.fullmatch(r"[0-9]{2}:[0-9]{2}", values["time"]):
+            raise ValueError
+        booking_time = time.fromisoformat(values["time"])
         party_size = int(request.form.get("party_size", "2"))
     except (TypeError, ValueError):
         flash("Choose a valid booking date, time, and group size.", "danger")
         return invalid()
-    if datetime.combine(booking_date, booking_time) <= datetime.now() or not 1 <= party_size <= 20:
+    start = datetime.combine(booking_date, booking_time)
+    if start <= inventory.now() or not 1 <= party_size <= 20 or booking_date == date.max:
         flash("Choose a future date and time, and a group size from 1 to 20.", "danger")
         return invalid()
     hours = opening_time_bounds(cafe.display_hours)
-    requested_minute = booking_time.hour * 60 + booking_time.minute
-    if hours and not any(start <= requested_minute <= end for start, end in hours):
-        flash("Choose a time within the café's listed opening hours.", "danger")
+    if not inventory.within_hours(start, cafe.booking_minutes, hours):
+        flash("Choose a visit within the cafe's listed opening hours.", "danger")
         return invalid()
-    duplicate = Booking.query.filter_by(cafe_id=cafe.id, user_id=current_user().id, booking_date=booking_date, booking_time=booking_time).filter(Booking.status.in_(["pending", "confirmed"])).first()
+    duplicate = (Booking.query.filter_by(cafe_id=cafe.id, user_id=current_user().id,
+                                         booking_date=booking_date, booking_time=booking_time)
+                 .filter(Booking.status.in_(["pending", "confirmed"])).with_for_update().first())
     if duplicate:
         flash("You already have a pending or confirmed request for this date and time.", "danger")
         return invalid()
@@ -729,7 +767,7 @@ def create_booking(cafe_id):
     if cafe.owner_id and cafe.claim_status == "claimed" and cafe.verification_status == "verified":
         notify_user(cafe.owner_id, "booking", "New booking request", f"A booking request was made for {cafe.name}.", url_for("owner_workspace", section="bookings"))
     else:
-        notify_admins("booking", "Booking request awaiting café ownership", f"A booking request for {cafe.name} is pending until the listing has a verified owner.", url_for("admin_cafes"))
+        notify_admins("booking", "Booking request awaiting cafe ownership", f"A booking request for {cafe.name} is pending until the listing has a verified owner.", url_for("admin_cafes"))
     db.session.commit()
     flash("Your booking request has been sent.", "success")
     return redirect(url_for("bookings"))
@@ -738,25 +776,46 @@ def create_booking(cafe_id):
 @app.post("/owner/booking/<int:booking_id>/<action>")
 @login_required("owner")
 def owner_booking_action(booking_id, action):
-    booking = get_or_404(Booking, booking_id)
-    owns(booking.cafe, require_approved=True)
-    valid = ((booking.status == "pending" and action in {"confirm", "reject"}) or
-             (booking.status == "confirmed" and action == "complete" and booking.booking_date <= date.today()))
-    if not valid:
-        abort(400)
-    booking.owner_note = request.form.get("owner_note", "").strip()[:300] or None
-    booking.status = {"confirm": "confirmed", "reject": "rejected", "complete": "completed"}[action]
-    notify_user(booking.user_id, "booking", f"Booking {booking.status}", f"Your booking for {booking.cafe.name} is {booking.status}.", url_for("bookings"))
-    db.session.commit()
-    flash(f"Booking {booking.status}.", "success")
-    return redirect(url_for("owner_workspace", section="bookings", cafe_id=booking.cafe_id))
+    try:
+        cafe, booking = inventory.lock_booking(booking_id)
+        owns(cafe)
+        target = url_for("owner_workspace", section="bookings", cafe_id=cafe.id)
+        if booking.status == "pending" and action in {"confirm", "reject"}:
+            if action == "confirm":
+                inventory.allocate(cafe, booking, opening_time_bounds(cafe.display_hours))
+            booking.owner_note = request.form.get("owner_note", "").strip()[:300] or None
+            booking.status = "confirmed" if action == "confirm" else "rejected"
+        elif booking.status == "confirmed" and action == "complete":
+            if inventory.now() < (booking.ends_at or booking.starts_at):
+                abort(400)
+            inventory.release(booking)
+            booking.status = "completed"
+        else:
+            abort(400)
+        status = booking.status
+        notify_user(booking.user_id, "booking", f"Booking {status}",
+                    f"Your booking for {cafe.name} is {status}.", url_for("bookings"))
+        db.session.commit()
+    except inventory.Unavailable as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+    except DBAPIError as exc:
+        db.session.rollback()
+        if getattr(exc.orig, "errno", None) not in {1062, 1205, 1213}:
+            raise
+        flash("Inventory changed. Check the booking and try again.", "warning")
+        return redirect(url_for("owner_workspace", section="bookings",
+                                cafe_id=get_or_404(Booking, booking_id).cafe_id))
+    else:
+        flash(f"Booking {status}.", "success")
+    return redirect(target)
 
 
 @app.post("/owner/review/<int:review_id>/respond")
 @login_required("owner")
 def owner_review_respond(review_id):
     review = get_or_404(Review, review_id)
-    owns(review.cafe, require_approved=True)
+    owns(review.cafe)
     if review.status != "approved":
         abort(403)
     response = request.form.get("owner_response", "").strip()
@@ -765,24 +824,27 @@ def owner_review_respond(review_id):
         return redirect(url_for("owner_workspace", section="bookings"))
     review.owner_response = response
     review.responded_at = utcnow()
-    notify_user(review.user_id, "review", f"A café replied to your review", f"{review.cafe.name} replied to your review.", url_for("cafe_detail", cafe_id=review.cafe_id))
+    notify_user(review.user_id, "review", f"A cafe replied to your review", f"{review.cafe.name} replied to your review.", url_for("cafe_detail", cafe_id=review.cafe_id))
     db.session.commit()
-    flash("Your response was added to the café review.", "success")
+    flash("Your response was added to the cafe review.", "success")
     return redirect(url_for("owner_workspace", section="reviews", cafe_id=review.cafe_id))
 
 
 @app.post("/booking/<int:booking_id>/cancel")
 @login_required("student")
 def cancel_booking(booking_id):
-    booking = get_or_404(Booking, booking_id)
+    cafe, booking = inventory.lock_booking(booking_id)
     if booking.user_id != current_user().id:
         abort(403)
-    if booking.status not in {"pending", "confirmed"} or booking.booking_date < date.today():
+    if booking.status not in {"pending", "confirmed"} or booking.starts_at <= inventory.now():
         flash("This booking can no longer be cancelled here.", "warning")
         return redirect(url_for("bookings"))
+    inventory.release(booking)
     booking.status = "cancelled"
-    if booking.cafe.owner_id:
-        notify_user(booking.cafe.owner_id, "booking", "Booking cancelled", f"A booking request for {booking.cafe.name} was cancelled.", url_for("owner_workspace", section="bookings"))
+    if cafe.owner_id:
+        notify_user(cafe.owner_id, "booking", "Booking cancelled",
+                    f"A booking request for {cafe.name} was cancelled.",
+                    url_for("owner_workspace", section="bookings", cafe_id=cafe.id))
     db.session.commit()
     flash("Your booking was cancelled.", "success")
     return redirect(url_for("bookings"))
@@ -809,7 +871,7 @@ def notification_read(notification_id):
 def claim_cafe(cafe_id):
     cafe = Cafe.query.filter_by(id=cafe_id, is_active=True, approval_status="approved").first_or_404()
     if cafe.claim_status != "unclaimed" or cafe.owner_id is not None:
-        flash("This café is not available to claim.", "info")
+        flash("This cafe is not available to claim.", "info")
         return redirect(url_for("cafe_detail", cafe_id=cafe.id))
     user = current_user()
     if request.method == "POST":
@@ -817,14 +879,13 @@ def claim_cafe(cafe_id):
             flash("Log in or create an owner account to submit a claim.", "warning")
             return redirect(url_for("login", next=url_for("claim_cafe", cafe_id=cafe.id)))
         if user.role != "owner":
-            flash("Café claims require an owner account. Register as a café owner to continue.", "warning")
-            return redirect(url_for("register", next=url_for("claim_cafe", cafe_id=cafe.id)))
+            abort(403)
         if CafeClaim.query.filter(CafeClaim.cafe_id == cafe.id, CafeClaim.status.in_(["pending", "under_review", "info_required"])).first():
-            flash("A claim is already being reviewed for this café.", "warning")
+            flash("A claim is already being reviewed for this cafe.", "warning")
             return redirect(url_for("cafe_detail", cafe_id=cafe.id))
         details = request.form.get("verification_details", "").strip()
-        if len(details) < 20:
-            flash("Please provide at least 20 characters explaining how you can verify ownership.", "danger")
+        if not 20 <= len(details) <= 4000:
+            flash("Please use 20 to 4,000 characters to describe your ownership evidence.", "danger")
             return render_template("claim_cafe.html", cafe=cafe)
         evidence_text = request.form.get("evidence_url", "").strip()
         evidence_url = safe_external_url(evidence_text)
@@ -841,9 +902,11 @@ def claim_cafe(cafe_id):
             return render_template("claim_cafe.html", cafe=cafe), 400
         claim = CafeClaim(cafe_id=cafe.id, active_cafe_id=cafe.id, claimant_id=user.id, verification_details=details,
                           evidence_url=evidence_url, evidence_path=evidence_path)
-        db.session.add(claim)
-        notify_admins("claim", "Ownership claim awaiting review", f"{user.username} submitted a claim for {cafe.name}.", url_for("admin_dashboard"))
         try:
+            db.session.add(claim)
+            db.session.flush()
+            listings.log(user, "submit_cafe_claim", "cafe_claim", claim.id, cafe_id=cafe.id)
+            notify_admins("claim", "Ownership claim awaiting review", f"{user.username} submitted a claim for {cafe.name}.", url_for("admin_claims"))
             cafe.claim_status = "pending"
             db.session.commit()
         except IntegrityError:
@@ -865,7 +928,7 @@ def claim_cafe(cafe_id):
 @app.post("/owner/claim/<int:claim_id>/followup")
 @login_required("owner")
 def owner_claim_followup(claim_id):
-    claim = get_or_404(CafeClaim, claim_id)
+    claim = listings.lock(CafeClaim, claim_id)
     if claim.claimant_id != current_user().id:
         abort(403)
     if claim.status != "info_required":
@@ -880,9 +943,12 @@ def owner_claim_followup(claim_id):
         flash(str(exc), "danger")
         return redirect(url_for("owner_onboarding"))
     old_evidence = claim.evidence_path
+    if len(claim.verification_details) + len(details) > 15000:
+        abort(400)
     claim.verification_details = f"{claim.verification_details}\n\nOwner follow-up: {details}"
     if evidence_path:
         claim.evidence_path = evidence_path
+    listings.log(current_user(), "claim_followup", "cafe_claim", claim.id, cafe_id=claim.cafe_id)
     claim.status = "pending"
     claim.admin_note = None
     claim.reviewed_at = None
@@ -955,19 +1021,15 @@ def toggle_favourite(cafe_id):
         db.session.add(Favourite(user_id=user.id, cafe_id=cafe.id))
         flash(f"{cafe.name} saved to your favourites.", "success")
     db.session.commit()
-    return redirect(request.referrer or url_for("cafes"))
+    origin = request.host_url.rstrip("/")
+    previous = request.referrer or ""
+    target = safe_next(previous[len(origin):]) if previous.startswith(origin + "/") else None
+    return redirect(target or url_for("cafes"))
 
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
-    if request.method == "POST":
-        user = User.query.filter_by(email=request.form.get("email", "").lower().strip()).first()
-        if user and check_password_hash(user.password_hash, request.form.get("password", "")):
-            session.clear(); session["user_id"] = user.id; session.permanent = True
-            flash(f"Welcome back, {user.username}.", "success")
-            return redirect(safe_next(request.args.get("next")) or (url_for("admin_dashboard") if user.role == "admin" else url_for("owner_dashboard") if user.role == "owner" else url_for("home")))
-        flash("Email or password wasn’t recognized.", "danger")
-    return render_template("login.html")
+    return authenticate()
 
 
 @app.route("/register", methods=["GET", "POST"])
@@ -978,22 +1040,38 @@ def register():
         password = request.form.get("password", "")
         confirm_password = request.form.get("confirm_password", "")
         role = request.form.get("role", "student")
-        if role not in {"student", "owner"}: role = "student"
-        if not username or "@" not in email or len(password) < 12 or password != confirm_password:
+        if role not in {"student", "owner"}:
+            abort(400)
+        if (not 1 <= len(username) <= 80 or not valid_email(email) or not password.strip()
+                or not 12 <= len(password) <= 1024 or password != confirm_password):
             flash("Add a name and valid email, use a password with at least 12 characters, and confirm it correctly.", "danger")
         elif User.query.filter_by(email=email).first():
             flash("That email already has an account.", "warning")
         else:
             user = User(username=username, email=email, password_hash=generate_password_hash(password), role=role)
-            db.session.add(user); db.session.commit(); session.clear(); session["user_id"] = user.id; session.permanent = True
-            flash("Your account is ready. Café submissions are reviewed by our team.", "success")
-            return redirect(url_for("owner_onboarding") if role == "owner" else (safe_next(request.args.get("next")) or url_for("home")))
+            db.session.add(user)
+            try:
+                db.session.flush()
+                if role == "student":
+                    db.session.add(StudentProfile(user_id=user.id, step=1))
+                start_session(user)
+            except IntegrityError:
+                db.session.rollback()
+                flash("That email is already in use.", "warning")
+                return render_template("register.html"), 409
+            if role == "student":
+                return redirect(url_for("student_onboarding", step=1))
+            flash("Your account is ready. Cafe submissions are reviewed by our team.", "success")
+            return redirect(url_for("owner_onboarding"))
     return render_template("register.html")
 
 
 @app.post("/logout")
 def logout():
-    session.clear(); flash("You’re signed out.", "info"); return redirect(url_for("home"))
+    revoke_current()
+    db.session.commit()
+    flash("You’re signed out.", "info")
+    return redirect(url_for("home"))
 
 
 @app.route("/profile", methods=["GET", "POST"])
@@ -1001,16 +1079,72 @@ def logout():
 def profile():
     user = current_user()
     if request.method == "POST":
-        user.username = request.form.get("username", user.username).strip()
-        db.session.commit(); flash("Profile updated.", "success")
-    return render_template("profile.html", user=user)
+        name = request.form.get("username", "").strip()
+        if not 1 <= len(name) <= 80:
+            flash("Enter a display name of 1 to 80 characters.", "danger")
+            return profile_page(user), 400
+        user.username = name
+        db.session.commit()
+        flash("Profile updated.", "success")
+    return profile_page(user)
+
+
+def profile_page(user):
+    if user.role != "student":
+        return render_template("profile.html", user=user)
+    return profiles.render_profile(user, cafe_filter_values)
+
+
+@app.route("/profile/onboarding/<int:step>", methods=["GET", "POST"])
+@login_required("student")
+def student_onboarding(step):
+    return profiles.question(current_user(), step, cafe_filter_values)
+
+
+@app.post("/profile/preferences")
+@login_required("student")
+def student_preferences():
+    return profiles.edit(current_user(), "preferences", cafe_filter_values)
+
+
+@app.post("/profile/photo")
+@login_required("student")
+def student_upload_photo():
+    return profiles.edit(current_user(), "upload", cafe_filter_values)
+
+
+@app.post("/profile/photo/remove")
+@login_required("student")
+def student_remove_photo():
+    return profiles.edit(current_user(), "remove", cafe_filter_values)
+
+
+@app.get("/profile/photo/<filename>")
+@login_required("student")
+def student_photo(filename):
+    return profiles.photo_response(current_user(), filename)
+
+
+@app.errorhandler(413)
+def request_too_large(error):
+    if request.endpoint in {"student_upload_photo", "student_onboarding"}:
+        flash("Choose a photo up to 2 MB and try again.", "danger")
+        return redirect(url_for("profile") if request.endpoint == "student_upload_photo"
+                        else url_for("student_onboarding", step=5), code=303)
+    return error
 
 
 @app.get("/bookings")
 @login_required("student")
 def bookings():
     rows = Booking.query.filter_by(user_id=current_user().id).order_by(Booking.booking_date, Booking.booking_time).all()
-    return render_template("bookings.html", upcoming_bookings=[b for b in rows if b.booking_date >= date.today() and b.status in {"pending", "confirmed"}], past_bookings=[b for b in rows if b not in [] and (b.booking_date < date.today() or b.status in {"rejected", "cancelled", "completed"})], bookings=rows, today=date.today())
+    stamp = inventory.now()
+    upcoming, past = [], []
+    for booking in rows:
+        future = (booking.status in {"pending", "confirmed"} and (booking.ends_at or booking.starts_at) > stamp)
+        (upcoming if future else past).append(booking)
+    return render_template("bookings.html", upcoming_bookings=upcoming, past_bookings=past,
+                           bookings=rows, today=stamp.date(), booking_now=stamp)
 
 
 @app.route("/owner")
@@ -1018,17 +1152,20 @@ def bookings():
 @login_required("owner")
 def owner_dashboard():
     cafes = Cafe.query.filter_by(owner_id=current_user().id).order_by(Cafe.name).all()
-    manageable = [cafe for cafe in cafes if cafe.approval_status == "approved" and cafe.claim_status == "claimed" and cafe.verification_status == "verified"]
+    manageable = [cafe for cafe in cafes if cafe.is_active and cafe.approval_status == "approved"
+                  and cafe.claim_status == "claimed" and cafe.verification_status == "verified"]
     if not manageable:
         return redirect(url_for("owner_onboarding"))
     cafe_ids = [cafe.id for cafe in manageable]
     total_views = CafeView.query.filter(CafeView.cafe_id.in_(cafe_ids)).count()
     listed_ratings = [cafe.rating for cafe in manageable if cafe.rating is not None]
     average_rating = round(sum(listed_ratings) / len(listed_ratings), 1) if listed_ratings else None
+    stamp = inventory.now()
     bookings = Booking.query.filter(Booking.cafe_id.in_(cafe_ids), Booking.status.in_(["pending", "confirmed"])).order_by(Booking.booking_date, Booking.booking_time).all() if cafe_ids else []
-    return render_template("owner_dashboard.html", cafes=cafes, total_views=total_views,
+    bookings = [b for b in bookings if (b.ends_at or b.starts_at) > stamp]
+    return render_template("owner_dashboard.html", cafes=manageable, total_views=total_views,
                            total_bookings=len(bookings), pending_booking_count=sum(b.status == "pending" for b in bookings),
-                           todays_bookings=[b for b in bookings if b.booking_date == date.today()],
+                           todays_bookings=[b for b in bookings if b.booking_date == stamp.date()],
                            total_favourites=sum(len(cafe.favourites) for cafe in manageable),
                            average_rating=average_rating)
 
@@ -1044,7 +1181,7 @@ def owner_onboarding():
     candidates = candidates.order_by(Cafe.name).limit(30).all()
     owned_submissions = Cafe.query.filter_by(owner_id=user.id).order_by(Cafe.created_at.desc()).all()
     claims = CafeClaim.query.filter_by(claimant_id=user.id).order_by(CafeClaim.created_at.desc()).all()
-    has_managed_cafes = Cafe.query.filter_by(owner_id=user.id, approval_status="approved", claim_status="claimed", verification_status="verified").first() is not None
+    has_managed_cafes = managed_cafes(user).first() is not None
     return render_template("owner_onboarding.html", candidates=candidates, owned_submissions=owned_submissions,
                            claims=claims, search=search, has_managed_cafes=has_managed_cafes)
 
@@ -1052,17 +1189,20 @@ def owner_onboarding():
 @app.get("/owner/<section>")
 @login_required("owner")
 def owner_workspace(section):
-    sections = {"cafes", "information", "menu", "photos", "offers", "events", "bookings", "reviews", "analytics"}
-    if section not in sections:
+    if section not in OWNER_SECTIONS:
         abort(404)
     user = current_user()
     cafes = Cafe.query.filter_by(owner_id=user.id).order_by(Cafe.name).all()
-    manageable = [cafe for cafe in cafes if cafe.approval_status == "approved" and cafe.claim_status == "claimed" and cafe.verification_status == "verified"]
+    manageable = [cafe for cafe in cafes if cafe.is_active and cafe.approval_status == "approved"
+                  and cafe.claim_status == "claimed" and cafe.verification_status == "verified"]
     if not manageable:
         return redirect(url_for("owner_onboarding"))
     if section == "cafes":
-        return render_template("owner_workspace.html", section=section, cafes=cafes, managed_cafes=manageable, cafe=None)
+        return render_template("owner_workspace.html", section=section, cafes=cafes, managed_cafes=manageable, cafe=None,
+                               corrections={c.cafe_id: c for c in ListingChange.query.filter_by(owner_id=user.id).all()})
     selected_id = request.args.get("cafe_id", type=int)
+    if "cafe_id" in request.args and (not selected_id or len(request.args.getlist("cafe_id")) != 1):
+        abort(400)
     cafe = next((item for item in manageable if item.id == selected_id), None) if selected_id else manageable[0]
     if selected_id and cafe is None:
         abort(403)
@@ -1071,14 +1211,22 @@ def owner_workspace(section):
     context = {"section": section, "cafes": cafes, "managed_cafes": manageable, "cafe": cafe}
     if section == "bookings":
         rows = Booking.query.filter_by(cafe_id=cafe.id).order_by(Booking.booking_date, Booking.booking_time).all()
-        today = date.today()
+        stamp = inventory.now()
+        context["booking_now"] = stamp
+        context["configured"] = bool(cafe.booking_minutes and cafe.booking_tables)
         tab = request.args.get("tab", "pending")
         if tab not in {"pending", "upcoming", "past"}:
             tab = "pending"
-        context["bookings"] = ([b for b in rows if b.status == "pending"] if tab == "pending" else
-            [b for b in rows if b.status == "confirmed" and b.booking_date >= today] if tab == "upcoming" else
-            [b for b in rows if b.status in {"rejected", "cancelled", "completed"} or b.booking_date < today])
-        context["today"] = today
+        groups = {"pending": [], "upcoming": [], "past": []}
+        for booking in rows:
+            if booking.status == "pending" and booking.starts_at > stamp:
+                groups["pending"].append(booking)
+            elif booking.status == "confirmed" and (booking.ends_at or booking.starts_at) > stamp:
+                groups["upcoming"].append(booking)
+            else:
+                groups["past"].append(booking)
+        context["bookings"] = groups[tab]
+        context["today"] = stamp.date()
         context["booking_tab"] = tab
     elif section == "reviews":
         context["reviews"] = Review.query.filter_by(cafe_id=cafe.id, status="approved").order_by(Review.created_at.desc()).all()
@@ -1103,21 +1251,21 @@ def owner_new_cafe():
             flash(str(exc), "danger")
             return render_template("owner_cafe_form.html", cafe=None), 400
         missing = [label for field, label in (("address", "full address"), ("contact", "contact number"),
-                                                ("description", "description"), ("cuisine", "café category"))
+                                                ("description", "description"), ("cuisine", "cafe category"))
                    if not values.get(field)]
         if missing:
-            flash("Please provide the café's " + ", ".join(missing) + " before submitting.", "danger")
+            flash("Please provide the cafe's " + ", ".join(missing) + " before submitting.", "danger")
             return render_template("owner_cafe_form.html", cafe=None), 400
         existing = cafe_duplicate(values["name"], values["address"], values["locality"])
         if existing:
-            if existing.approval_status == "approved" and existing.claim_status == "unclaimed":
-                flash("This café is already listed. Submit an ownership claim for the existing listing.", "info")
+            if existing.is_active and existing.approval_status == "approved" and existing.claim_status == "unclaimed":
+                flash("This cafe is already listed. Submit an ownership claim for the existing listing.", "info")
                 return redirect(url_for("claim_cafe", cafe_id=existing.id))
             flash("A matching listing is already awaiting source validation or claim review.", "warning")
             return redirect(url_for("owner_onboarding"))
         verification_details = request.form.get("claim_verification_details", "").strip()
         if len(verification_details) < 20 or len(verification_details) > 4000:
-            flash("Explain how you can verify your association with this café (20–4,000 characters).", "danger")
+            flash("Explain how you can verify your association with this cafe (20–4,000 characters).", "danger")
             return render_template("owner_cafe_form.html", cafe=None), 400
         evidence_text = request.form.get("claim_evidence_url", "").strip()
         evidence_url = safe_external_url(evidence_text)
@@ -1141,11 +1289,12 @@ def owner_new_cafe():
                               claimant_id=current_user().id, verification_details=verification_details,
                               evidence_url=evidence_url, evidence_path=evidence_path)
             db.session.add(claim)
+            db.session.flush()
             notify_admins("claim", "Ownership claim awaiting review",
-                          f"{current_user().username} submitted a new café listing and ownership claim for {cafe.name}.",
+                          f"{current_user().username} submitted a new cafe listing and ownership claim for {cafe.name}.",
                           url_for("admin_dashboard"))
             db.session.add(ActivityLog(actor_id=current_user().id, action="submit_new_cafe_claim",
-                                       entity_type="cafe_claim", details={"cafe_id": cafe.id}))
+                                       entity_type="cafe_claim", entity_id=claim.id, details={"cafe_id": cafe.id}))
             db.session.commit()
         except Exception:
             db.session.rollback()
@@ -1153,7 +1302,7 @@ def owner_new_cafe():
                 try: os.remove(os.path.join(CLAIM_EVIDENCE_FOLDER, evidence_path))
                 except OSError: pass
             raise
-        flash("Your café and ownership claim were submitted. Admin will review the claim; the listing publishes automatically only after source validation.", "success")
+        flash("Your cafe and ownership claim were submitted. An admin will review the listing and your ownership evidence before publication.", "success")
         session.pop("cafe_form_csrf", None)
         return redirect(url_for("owner_onboarding"))
     return render_template("owner_cafe_form.html", cafe=None)
@@ -1161,27 +1310,34 @@ def owner_new_cafe():
 @app.route("/owner/cafe/<int:cafe_id>/edit", methods=["GET", "POST"])
 @login_required("owner")
 def owner_edit_cafe(cafe_id):
-    cafe = get_or_404(Cafe, cafe_id)
-    owns(cafe, require_approved=True)
+    cafe = listings.lock(Cafe, cafe_id) if request.method == "POST" else get_or_404(Cafe, cafe_id)
+    owns(cafe)
     if request.method == "POST":
         validate_cafe_form_csrf()
         try:
-            values = cafe_form_values()
+            values = cafe_form_values(cafe)
+            before, proposed = listings.changes(cafe, values)
+            if proposed and ListingChange.query.filter_by(cafe_id=cafe.id).first():
+                raise ValueError("A correction is already in review. Check My cafes for updates.")
+            if proposed and cafe_duplicate(values["name"], values["address"], values["locality"], cafe.id):
+                raise ValueError("A cafe with this name and location already exists.")
+            count = listings.stage_images(cafe, current_user())
+            if proposed:
+                correction = ListingChange(cafe_id=cafe.id, owner_id=current_user().id,
+                                           before=before, proposed=proposed)
+                db.session.add(correction)
+                db.session.flush()
+                listings.log(current_user(), "submit_correction", "cafe", cafe.id,
+                             correction_id=correction.id, fields=list(proposed))
+                notify_admins("listing", "Cafe correction", cafe.name, url_for("admin_cafes"))
+            if count:
+                notify_admins("photo", "New cafe photos", cafe.name, url_for("admin_photos"))
+            db.session.commit()
         except ValueError as exc:
+            db.session.rollback()
             flash(str(exc), "danger")
             return render_template("owner_cafe_form.html", cafe=cafe), 400
-        if cafe_duplicate(values["name"], values["address"], values["locality"], cafe.id):
-            flash("A caf? with this name and location already exists.", "warning")
-            return render_template("owner_cafe_form.html", cafe=cafe), 400
-        for field, value in values.items():
-            setattr(cafe, field, value)
-        cafe.info_source = "verified_owner_update"
-        try:
-            commit_cafe_record(cafe, request.files.get("main_photo"), request.files.getlist("additional_photos"))
-        except ValueError as exc:
-            flash(str(exc), "danger")
-            return render_template("owner_cafe_form.html", cafe=cafe), 400
-        flash("Café information saved.", "success")
+        flash("Submitted for admin review." if proposed or count else "No changes to submit.", "info")
         session.pop("cafe_form_csrf", None)
         return redirect(url_for("owner_workspace", section="cafes"))
     return render_template("owner_cafe_form.html", cafe=cafe)
@@ -1190,13 +1346,15 @@ def owner_edit_cafe(cafe_id):
 @app.post("/owner/cafe/<int:cafe_id>/menu")
 @login_required("owner")
 def owner_menu(cafe_id):
-    cafe = get_or_404(Cafe, cafe_id); owns(cafe, require_approved=True)
+    cafe = get_or_404(Cafe, cafe_id); owns(cafe)
     category_name = request.form.get("category", "Menu").strip()
+    if not 1 <= len(category_name) <= 100:
+        abort(400)
     category = MenuCategory.query.filter_by(cafe_id=cafe.id, category_name=category_name).first()
     if not category: category = MenuCategory(cafe_id=cafe.id, category_name=category_name); db.session.add(category); db.session.flush()
     item_name = request.form.get("item", "").strip()
     price = request.form.get("price", type=int)
-    if not item_name or price is None or price < 0:
+    if not 1 <= len(item_name) <= 120 or price is None or not 0 <= price <= 2147483647:
         abort(400)
     db.session.add(MenuItem(category_id=category.id, item_name=item_name, price=price)); db.session.commit()
     flash("Menu item added.", "success"); return redirect(url_for("owner_workspace", section="menu", cafe_id=cafe.id))
@@ -1206,10 +1364,10 @@ def owner_menu(cafe_id):
 @login_required("owner")
 def owner_edit_menu_item(item_id):
     item = get_or_404(MenuItem, item_id)
-    owns(item.category.cafe, require_approved=True)
+    owns(item.category.cafe)
     name = request.form.get("item_name", "").strip()
     price = request.form.get("price", type=int)
-    if not name or price is None or price < 0:
+    if not 1 <= len(name) <= 120 or price is None or not 0 <= price <= 2147483647:
         flash("Menu item needs a name and a non-negative price.", "danger")
     else:
         item.item_name, item.price = name, price
@@ -1222,7 +1380,7 @@ def owner_edit_menu_item(item_id):
 @login_required("owner")
 def owner_delete_menu_item(item_id):
     item = get_or_404(MenuItem, item_id)
-    owns(item.category.cafe, require_approved=True)
+    owns(item.category.cafe)
     category = item.category
     db.session.delete(item)
     db.session.flush()
@@ -1237,15 +1395,16 @@ def owner_delete_menu_item(item_id):
 @login_required("owner")
 def owner_delete_photo(photo_id):
     photo = get_or_404(CafePhoto, photo_id)
-    owns(photo.cafe, require_approved=True)
+    owns(photo.cafe)
     cafe_id = photo.cafe_id
     if photo.is_main:
         replacement = next((candidate for candidate in photo.cafe.photos if candidate.id != photo.id), None)
         if replacement:
             replacement.is_main = True
+    listings.log(current_user(), "remove_photo", "photo", photo.id, cafe_id=cafe_id)
     db.session.delete(photo)
     db.session.commit()
-    flash("Photo removed from the café listing.", "info")
+    flash("Photo removed from the cafe listing.", "info")
     return redirect(url_for("owner_workspace", section="photos", cafe_id=cafe_id))
 
 
@@ -1253,7 +1412,7 @@ def owner_delete_photo(photo_id):
 @login_required("owner")
 def owner_menu_import(cafe_id):
     cafe = get_or_404(Cafe, cafe_id)
-    owns(cafe, require_approved=True)
+    owns(cafe)
     upload = request.files.get("menu_file")
     if not upload or not upload.filename:
         flash("Choose a menu image or PDF first.", "warning")
@@ -1293,7 +1452,7 @@ def owner_menu_import(cafe_id):
 @login_required("owner")
 def owner_menu_import_review(import_id):
     draft = get_or_404(MenuImport, import_id)
-    owns(draft.cafe, require_approved=True)
+    owns_draft(draft)
     return render_template("menu_import_review.html", draft=draft)
 
 
@@ -1302,7 +1461,7 @@ def owner_menu_import_review(import_id):
 def owner_menu_import_item_save(item_id):
     item = get_or_404(MenuImportItem, item_id)
     draft = item.menu_import
-    owns(draft.cafe, require_approved=True)
+    owns_draft(draft)
     if draft.status != "review":
         abort(409)
     name = request.form.get("item_name", "").strip()
@@ -1322,7 +1481,7 @@ def owner_menu_import_item_save(item_id):
 @login_required("owner")
 def owner_menu_import_item_delete(item_id):
     item = get_or_404(MenuImportItem, item_id)
-    owns(item.menu_import.cafe, require_approved=True)
+    owns_draft(item.menu_import)
     if item.menu_import.status != "review":
         abort(409)
     import_id = item.menu_import_id
@@ -1336,7 +1495,7 @@ def owner_menu_import_item_delete(item_id):
 @login_required("owner")
 def owner_menu_import_publish(import_id):
     draft = get_or_404(MenuImport, import_id)
-    owns(draft.cafe, require_approved=True)
+    owns_draft(draft)
     if draft.status != "review" or not draft.items:
         flash("This draft has no menu rows to publish.", "warning")
         return redirect(url_for("owner_menu_import_review", import_id=draft.id))
@@ -1364,15 +1523,18 @@ def owner_menu_import_publish(import_id):
 @app.post("/owner/cafe/<int:cafe_id>/offer")
 @login_required("owner")
 def owner_offer(cafe_id):
-    cafe = get_or_404(Cafe, cafe_id); owns(cafe, require_approved=True)
+    cafe = get_or_404(Cafe, cafe_id); owns(cafe)
     title = request.form.get("title", "").strip()
-    if not title:
+    if not 1 <= len(title) <= 140 or len(request.form.get("discount", "")) > 180 or len(request.form.get("description", "")) > 1500:
         abort(400)
     valid_until_text = request.form.get("valid_until", "").strip()
     try:
         valid_until = date.fromisoformat(valid_until_text) if valid_until_text else None
+        if not current_or_undated(valid_until):
+            raise ValueError
     except ValueError:
-        abort(400)
+        flash("Choose today or a later date, or leave the date blank.", "danger")
+        return redirect(url_for("owner_workspace", section="offers", cafe_id=cafe.id))
     db.session.add(Offer(cafe_id=cafe.id, title=title, description=request.form.get("description", ""), discount_details=request.form.get("discount", ""), valid_until=valid_until, approval_status="pending"))
     notify_admins("moderation", "Offer awaiting moderation", f"An offer for {cafe.name} is awaiting review.", url_for("admin_dashboard"))
     db.session.commit()
@@ -1382,14 +1544,17 @@ def owner_offer(cafe_id):
 @app.post("/owner/cafe/<int:cafe_id>/event")
 @login_required("owner")
 def owner_event(cafe_id):
-    cafe = get_or_404(Cafe, cafe_id); owns(cafe, require_approved=True)
+    cafe = get_or_404(Cafe, cafe_id); owns(cafe)
     date_text = request.form.get("date")
     title = request.form.get("title", "").strip()
     try:
         event_date = date.fromisoformat(date_text) if date_text else None
+        if not current_or_undated(event_date):
+            raise ValueError
     except ValueError:
-        abort(400)
-    if not title:
+        flash("Choose today or a later date, or leave the date blank.", "danger")
+        return redirect(url_for("owner_workspace", section="events", cafe_id=cafe.id))
+    if not 1 <= len(title) <= 140 or len(request.form.get("description", "")) > 1500:
         abort(400)
     db.session.add(Event(cafe_id=cafe.id, title=title, description=request.form.get("description", ""), event_date=event_date, approval_status="pending"))
     notify_admins("moderation", "Event awaiting moderation", f"An event for {cafe.name} is awaiting review.", url_for("admin_dashboard"))
@@ -1402,47 +1567,59 @@ def owner_event(cafe_id):
 def owner_delete_item(kind, item_id):
     model = Offer if kind == "offer" else Event if kind == "event" else None
     if not model: abort(404)
-    item = get_or_404(model, item_id); owns(item.cafe, require_approved=True); cafe_id = item.cafe_id
+    item = get_or_404(model, item_id); owns(item.cafe); cafe_id = item.cafe_id
+    listings.log(current_user(), "remove_" + kind, kind, item.id, cafe_id=cafe_id)
     db.session.delete(item); db.session.commit(); flash("Removed.", "info")
     return redirect(url_for("owner_workspace", section=kind + "s", cafe_id=cafe_id))
 
 
 @app.route("/admin/login", methods=["GET", "POST"])
 def admin_login():
-    if request.method == "POST":
-        user = User.query.filter_by(email=request.form.get("email", "").lower().strip(), role="admin").first()
-        if user and check_password_hash(user.password_hash, request.form.get("password", "")):
-            session.clear(); session["user_id"] = user.id; session.permanent = True; return redirect(url_for("admin_dashboard"))
-        flash("Admin credentials were not recognized.", "danger")
-    return render_template("admin_login.html")
+    return authenticate(admin_only=True)
 
 
 @app.cli.command("create-admin")
-def create_admin_command():
-    """Create an administrator without shipping a hard-coded demo credential."""
-    email = input("Admin email: ").strip().lower()
-    username = input("Admin display name: ").strip()
-    password = getpass.getpass("Admin password (12+ characters): ")
-    if not username or "@" not in email or len(password) < 12:
-        print("Provide a name, valid email, and password with at least 12 characters.")
-        return
+@click.option("--email", prompt="Admin email")
+@click.option("--name", prompt="Admin display name")
+def create_admin_command(email, name):
+    """Use a private local prompt or send a production setup link."""
+    email, name = email.strip().lower(), name.strip()
+    if not valid_email(email) or not 1 <= len(name) <= 80:
+        raise click.ClickException("Provide a valid email and a name of 1 to 80 characters.")
     if User.query.filter_by(email=email).first():
-        print("That email is already in use.")
-        return
-    db.session.add(User(username=username, email=email, password_hash=generate_password_hash(password), role="admin"))
-    db.session.commit()
-    print("Administrator account created.")
+        raise click.ClickException("That email is already in use.")
+    production = runtime_environment == "production"
+    if production and email.endswith(".test"):
+        raise click.ClickException("Test accounts are local only.")
+    if production:
+        password_hash = generate_password_hash(secrets.token_urlsafe(48))
+    else:
+        password = getpass.getpass("Admin password (12+ characters): ")
+        if not 12 <= len(password) <= 1024 or not password.strip():
+            raise click.ClickException("Use a password of 12 to 1,024 characters.")
+        password_hash = generate_password_hash(password)
+    admin = User(username=name, email=email, password_hash=password_hash, role="admin")
+    db.session.add(admin)
+    if production:
+        issue_link(admin, setup=True)
+        click.echo("Administrator created. Setup email queued.")
+    else:
+        db.session.commit()
+        click.echo("Administrator account created.")
 
 
-@app.get("/admin")
 @app.get("/admin/dashboard")
+@app.get("/admin")
 @login_required("admin")
 def admin_dashboard():
     pending_claim_count = CafeClaim.query.filter(CafeClaim.status.in_(["pending", "under_review", "info_required"])).count()
     return render_template("admin_dashboard.html",
+                           correction_count=ListingChange.query.count(),
+                           photo_count=CafePhoto.query.filter_by(is_approved=False).count()
+                           + CafePhotoCandidate.query.filter_by(status="pending").count(),
                            account_count=User.query.count(),
                            cafe_count=Cafe.query.count(),
-                           active_cafe_count=Cafe.query.filter_by(is_active=True).count(),
+                           active_cafe_count=visible_cafes().count(),
                            claim_count=pending_claim_count,
                            pending_claim_count=pending_claim_count,
                            approved_claim_count=CafeClaim.query.filter_by(status="approved").count(),
@@ -1457,7 +1634,96 @@ def admin_dashboard():
 @app.get("/admin/cafes")
 @login_required("admin")
 def admin_cafes():
-    return render_template("admin_workspace.html", section="cafes", cafes=Cafe.query.order_by(Cafe.created_at.desc()).all())
+    return render_template("admin_workspace.html", section="cafes", cafes=Cafe.query.order_by(Cafe.created_at.desc()).all(),
+                           corrections=ListingChange.query.order_by(ListingChange.id).all())
+
+
+@app.post("/admin/correction/<int:change_id>/<action>")
+@login_required("admin")
+def admin_correction(change_id, action):
+    if action not in {"approve", "reject"}:
+        abort(404)
+    pending = get_or_404(ListingChange, change_id)
+    cafe = listings.lock(Cafe, pending.cafe_id)
+    change = listings.lock(ListingChange, change_id)
+    note = request.form.get("admin_note", "").strip()
+    if len(note) > 1000:
+        abort(400)
+    if action == "approve":
+        if (cafe.owner_id != change.owner_id or not cafe.is_active or cafe.approval_status != "approved"
+                or cafe.claim_status != "claimed" or cafe.verification_status != "verified"
+                or change.owner.role != "owner"):
+            flash("The cafe is hidden or ownership changed. Check the listing before approval.", "warning")
+            return redirect(url_for("admin_cafes"))
+        conflicts = [key for key, old in change.before.items() if
+                     (cafe.display_hours if key == "opening_hours" else
+                      cafe.display_price_range if key == "price_range" else getattr(cafe, key)) != old]
+        if conflicts:
+            flash("The listing changed during review. Reject the outdated request and ask for a new correction.", "warning")
+            return redirect(url_for("admin_cafes"))
+        new = change.proposed
+        if cafe_duplicate(new.get("name", cafe.name), new.get("address", cafe.address),
+                          new.get("locality", cafe.locality), cafe.id):
+            flash("This correction would duplicate another listing. Review the name and address.", "warning")
+            return redirect(url_for("admin_cafes"))
+        listings.apply_fields(cafe, new)
+    listings.log(current_user(), action + "_correction", "cafe", cafe.id, correction_id=change.id,
+                 owner_id=change.owner_id, before=change.before, proposed=change.proposed, note=note)
+    result = "approved" if action == "approve" else "rejected"
+    notify_user(change.owner_id, "listing", f"Correction {result}", f"{cafe.name}. {note}",
+                url_for("owner_workspace", section="cafes"))
+    db.session.delete(change)
+    db.session.commit()
+    flash(f"Correction {result}.", "success")
+    return redirect(url_for("admin_cafes"))
+
+
+@app.get("/cafe-photo/<filename>")
+def listing_image(filename):
+    photo = CafePhoto.query.filter_by(image_url="/cafe-photo/" + filename).first_or_404()
+    image = db.session.get(ListingImage, photo.id)
+    if not image:
+        abort(404)
+    cafe = photo.cafe
+    if not (photo.is_approved and cafe.is_active and cafe.approval_status == "approved"):
+        user = current_user()
+        if not user or (user.role != "admin" and not (
+                user.role == "owner" and image.owner_id == user.id and managed_cafes(user).filter_by(id=cafe.id).first())):
+            abort(404)
+    return Response(image.data, mimetype="image/jpeg", headers={"X-Content-Type-Options": "nosniff"})
+
+
+@app.post("/admin/photo/<int:photo_id>/<action>")
+@login_required("admin")
+def admin_gallery_photo(photo_id, action):
+    if action not in {"approve", "reject"}:
+        abort(404)
+    photo = get_or_404(CafePhoto, photo_id)
+    cafe = listings.lock(Cafe, photo.cafe_id)
+    photo = listings.lock(CafePhoto, photo_id)
+    if photo.is_approved:
+        abort(409)
+    image = db.session.get(ListingImage, photo.id)
+    if action == "approve":
+        if image and (not image.owner_id or image.owner_id != cafe.owner_id or not cafe.is_active
+                      or cafe.verification_status != "verified" or cafe.claim_status != "claimed"):
+            abort(409)
+        if (image and image.cover) or not cafe.approved_photos:
+            for existing in cafe.photos:
+                existing.is_main = existing.id == photo.id
+        photo.is_approved = True
+    else:
+        db.session.delete(photo)
+    listings.log(current_user(), action + "_photo", "photo", photo.id, cafe_id=cafe.id)
+    if cafe.owner_id:
+        result = "approved" if action == "approve" else "rejected"
+        notify_user(cafe.owner_id, "photo", f"Photo {result}", cafe.name,
+                    url_for("owner_workspace", section="photos", cafe_id=cafe.id))
+    db.session.commit()
+    flash("Photo approved." if action == "approve" else "Photo rejected.", "success")
+    return redirect(url_for("admin_photos"))
+
+
 
 
 @app.get("/admin/photos")
@@ -1474,7 +1740,7 @@ def admin_photos():
 def admin_photo_candidate_action(candidate_id, action):
     if action not in {"approve", "reject"}:
         abort(404)
-    candidate = get_or_404(CafePhotoCandidate, candidate_id)
+    candidate = listings.lock(CafePhotoCandidate, candidate_id)
     if candidate.status != "pending":
         flash("This photograph candidate has already been reviewed.", "info")
         return redirect(url_for("admin_photos"))
@@ -1492,7 +1758,7 @@ def admin_photo_candidate_action(candidate_id, action):
                 or not source_url.startswith("https://") or not safe_external_url(source_url)
                 or not licence_name or not licence_url.startswith("https://")
                 or not safe_external_url(licence_url)):
-            flash("Confirm the café match and licence, then provide valid HTTPS image, source, and licence URLs.", "danger")
+            flash("Confirm the cafe match and licence, then provide valid HTTPS image, source, and licence URLs.", "danger")
             return redirect(url_for("admin_photos"))
         if any(len(value) > limit for value, limit in ((image_url, 500), (source_url, 500),
                                                        (licence_name, 120), (licence_url, 500),
@@ -1553,7 +1819,7 @@ def admin_moderation():
 @app.get("/admin/activity")
 @login_required("admin")
 def admin_activity():
-    return render_template("admin_workspace.html", section="activity", recent_activity=ActivityLog.query.order_by(ActivityLog.created_at.desc()).limit(100).all())
+    return render_template("admin_workspace.html", section="activity", recent_activity=ActivityLog.query.order_by(ActivityLog.created_at.desc(), ActivityLog.id.desc()).limit(100).all())
 
 
 @app.get("/admin/contacts")
@@ -1601,7 +1867,7 @@ def admin_moderate(kind, record_id, action):
     model = {"review": Review, "offer": Offer, "event": Event}.get(kind)
     if model is None or action not in {"approve", "reject"}:
         abort(404)
-    record = get_or_404(model, record_id)
+    record = listings.lock(model, record_id)
     field = "status" if kind == "review" else "approval_status"
     if getattr(record, field) != "pending":
         flash("This item has already been reviewed.", "info")
@@ -1627,46 +1893,62 @@ def admin_moderate(kind, record_id, action):
 @app.route("/admin/cafe/<int:cafe_id>/edit", methods=["GET", "POST"])
 @login_required("admin")
 def admin_cafe_form(cafe_id=None):
-    cafe = get_or_404(Cafe, cafe_id) if cafe_id else None
+    cafe = (listings.lock(Cafe, cafe_id) if request.method == "POST" else get_or_404(Cafe, cafe_id)) if cafe_id else None
     if request.method == "POST":
         validate_cafe_form_csrf()
         try:
-            values = cafe_form_values()
+            values = cafe_form_values(cafe)
+            if cafe_duplicate(values["name"], values["address"], values["locality"], cafe_id):
+                raise ValueError("A cafe with this name and location already exists.")
+            for key, limit in (("info_source", 240), ("rating_source", 160), ("verification_source_url", 500)):
+                if key in request.form:
+                    value = request.form[key].strip()
+                    if len(value) > limit or (key == "verification_source_url" and value and not safe_external_url(value)):
+                        raise ValueError("Check the source text and verification link.")
+                    values[key] = value or None
+            if "verified_date" in request.form:
+                raw = request.form["verified_date"].strip()
+                if raw and (not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw)
+                            or not date(1000, 1, 1) <= date.fromisoformat(raw) <= date.today()):
+                    raise ValueError("Choose a valid source check date up to today.")
+                values["verified_date"] = date.fromisoformat(raw) if raw else None
+            image_url = request.form.get("image_url", "").strip()
+            if image_url and not safe_external_url(image_url):
+                raise ValueError("Image URL must be a valid HTTP or HTTPS URL.")
+            rating = values.get("rating", cafe.rating if cafe else None)
+            source = values.get("rating_source", cafe.rating_source if cafe else None)
+            if source == "Brewdar reviews" or (cafe and cafe.rating_source == "Brewdar reviews"):
+                if not cafe or source != cafe.rating_source or rating != cafe.rating:
+                    raise ValueError("Brewdar ratings are calculated from approved reviews.")
+            if rating is not None and not source and (not cafe or cafe.rating != rating or cafe.rating_source):
+                raise ValueError("Provide a source for the rating.")
         except ValueError as exc:
             flash(str(exc), "danger")
-            return render_template("admin_cafe_form.html", cafe=cafe), 400
-        if cafe_duplicate(values["name"], values["address"], values["locality"], cafe.id if cafe else None):
-            flash("A caf? with this name, address, and city already exists.", "warning")
             return render_template("admin_cafe_form.html", cafe=cafe), 400
         if cafe is None:
             cafe = Cafe(approval_status="approved", claim_status="unclaimed",
                         verification_status="unverified", is_active=True)
-        for field, value in values.items():
-            setattr(cafe, field, value)
-        cafe.info_source = request.form.get("info_source", "").strip() or (cafe.info_source if cafe.info_source else "admin_entry")
-        cafe.rating_source = request.form.get("rating_source", "").strip() or None
-        verification_url = request.form.get("verification_source_url", "").strip()
-        if verification_url and not safe_external_url(verification_url):
-            flash("Verification source must be a valid HTTP or HTTPS URL.", "danger")
-            return render_template("admin_cafe_form.html", cafe=cafe), 400
-        cafe.verification_source_url = safe_external_url(verification_url)
-        try:
-            verified_date = request.form.get("verified_date", "").strip()
-            cafe.verified_date = date.fromisoformat(verified_date) if verified_date else None
-        except ValueError:
-            flash("Source check date must use YYYY-MM-DD.", "danger")
-            return render_template("admin_cafe_form.html", cafe=cafe), 400
-        image_url = request.form.get("image_url", "").strip()
-        if image_url and not safe_external_url(image_url):
-            flash("Image URL must be a valid HTTP or HTTPS URL.", "danger")
-            return render_template("admin_cafe_form.html", cafe=cafe), 400
+            values["info_source"] = values.get("info_source") or "admin_entry"
+        before, updates = listings.changes(cafe, values)
+        listings.apply_fields(cafe, updates)
+        for key in ("info_source", "rating", "rating_source", "verification_source_url", "verified_date", "menu_info"):
+            if key in values and values[key] != getattr(cafe, key):
+                old = getattr(cafe, key)
+                before[key] = old.isoformat() if isinstance(old, date) else old
+                value = values[key]
+                updates[key] = value.isoformat() if isinstance(value, date) else value
+                setattr(cafe, key, value)
+        db.session.add(cafe)
+        db.session.flush()
+        listings.log(current_user(), "correct_listing" if cafe_id else "create_listing",
+                     "cafe", cafe.id, before=before, proposed=updates)
         try:
             commit_cafe_record(cafe, request.files.get("main_photo"), request.files.getlist("additional_photos"),
                                fallback_main_url=safe_external_url(image_url))
         except ValueError as exc:
             flash(str(exc), "danger")
             return render_template("admin_cafe_form.html", cafe=cafe), 400
-        flash("Caf? record saved.", "success")
+        flash("Cafe record saved.", "success")
         session.pop("cafe_form_csrf", None)
         return redirect(url_for("admin_cafes"))
     return render_template("admin_cafe_form.html", cafe=cafe)
@@ -1678,6 +1960,7 @@ def admin_cafe_action(cafe_id, action):
     cafe = get_or_404(Cafe, cafe_id)
     if action != "delete":
         abort(404)
+    listings.log(current_user(), "delete_listing", "cafe", cafe.id, name=cafe.name)
     db.session.delete(cafe)
     db.session.commit(); flash("Listing updated.", "success"); return redirect(url_for("admin_cafes"))
 
@@ -1685,13 +1968,17 @@ def admin_cafe_action(cafe_id, action):
 @app.post("/admin/claim/<int:claim_id>/<action>")
 @login_required("admin")
 def admin_claim_action(claim_id, action):
-    claim = get_or_404(CafeClaim, claim_id)
+    claim = listings.lock(CafeClaim, claim_id)
     if claim.status not in {"pending", "under_review", "info_required"}:
         flash("This claim has already been finalized.", "info")
         return redirect(url_for("admin_claims"))
-    cafe = claim.cafe
+    cafe = listings.lock(Cafe, claim.cafe_id)
+    note = request.form.get("admin_note", "").strip()
+    if len(note) > 1000:
+        abort(400)
+    if claim.active_cafe_id != cafe.id or cafe.owner_id is not None or cafe.claim_status != "pending":
+        abort(409)
     if action in {"under_review", "info_required"}:
-        note = request.form.get("admin_note", "").strip()
         if action == "info_required" and not note:
             flash("Add a short note explaining what information is needed.", "danger")
             return redirect(url_for("admin_claims"))
@@ -1699,15 +1986,26 @@ def admin_claim_action(claim_id, action):
         claim.admin_note = note or claim.admin_note
         claim.reviewed_at = utcnow()
         label = "under review" if action == "under_review" else "needs more information"
-        notify_user(claim.claimant_id, "claim", "Café claim update", f"Your ownership request for {cafe.name} is {label}.", url_for("owner_onboarding"))
+        notify_user(claim.claimant_id, "claim", "Cafe claim update", f"Your ownership request for {cafe.name} is {label}.", url_for("owner_onboarding"))
         db.session.add(ActivityLog(actor_id=current_user().id, action=f"{action}_cafe_claim", entity_type="cafe_claim", entity_id=claim.id,
-                                   details={"cafe_id": cafe.id, "claimant_id": claim.claimant_id}))
+                                   details={"cafe_id": cafe.id, "claimant_id": claim.claimant_id, "note": note}))
         db.session.commit()
         flash("Claim status updated.", "success")
         return redirect(url_for("admin_claims"))
     if action == "approve":
-        if cafe.claim_status != "pending" or cafe.owner_id is not None:
+        if not cafe.is_active or claim.claimant.role != "owner":
+            flash("Cannot approve a hidden listing or a non-owner account.", "warning")
+            return redirect(url_for("admin_claims"))
+        if cafe.approval_status == "pending":
+            if cafe_duplicate(cafe.name, cafe.address, cafe.locality, cafe.id):
+                flash("A duplicate listing exists. Check the address before approval.", "warning")
+                return redirect(url_for("admin_claims"))
+            cafe.approval_status = "approved"
+            if not cafe.verified_date:
+                cafe.verified_date = date.today()
+        elif cafe.approval_status != "approved":
             abort(409)
+        claim.admin_note = note or None
         cafe.owner_id = claim.claimant_id
         cafe.claim_status = "claimed"
         cafe.verification_status = "verified"
@@ -1718,18 +2016,20 @@ def admin_claim_action(claim_id, action):
     elif action == "reject":
         claim.status = "rejected"
         claim.active_cafe_id = None
-        claim.admin_note = request.form.get("admin_note", "").strip() or None
+        claim.admin_note = note or None
+        if cafe.approval_status == "pending":
+            cafe.approval_status = "rejected"
         cafe.claim_status = "unclaimed"
         cafe.verification_status = "unverified"
     else:
         abort(404)
     claim.reviewed_at = utcnow()
     claim_result = {"approve": "approved", "reject": "rejected"}[action]
-    notify_user(claim.claimant_id, "claim", f"Café claim {claim_result}", f"Your ownership claim for {cafe.name} was {claim_result}.", url_for("owner_onboarding"))
+    notify_user(claim.claimant_id, "claim", f"Cafe claim {claim_result}", f"Your ownership claim for {cafe.name} was {claim_result}.", url_for("owner_onboarding"))
     db.session.add(ActivityLog(actor_id=current_user().id, action=f"{action}_cafe_claim", entity_type="cafe_claim", entity_id=claim.id,
-                               details={"cafe_id": cafe.id, "claimant_id": claim.claimant_id}))
+                               details={"cafe_id": cafe.id, "claimant_id": claim.claimant_id, "note": note}))
     db.session.commit()
-    flash("Claim approved; café ownership verified." if action == "approve" else "Claim rejected; café remains unclaimed.", "success")
+    flash("Claim approved; cafe ownership verified." if action == "approve" else "Claim rejected; cafe remains unclaimed.", "success")
     return redirect(url_for("admin_claims"))
 
 
@@ -1738,10 +2038,11 @@ def admin_claim_action(claim_id, action):
 def admin_cafe_active(cafe_id, state):
     if state not in {"activate", "deactivate"}:
         abort(404)
-    cafe = get_or_404(Cafe, cafe_id)
+    cafe = listings.lock(Cafe, cafe_id)
     cafe.is_active = state == "activate"
+    listings.log(current_user(), state + "_listing", "cafe", cafe.id, name=cafe.name)
     db.session.commit()
-    flash("Café activated." if cafe.is_active else "Café deactivated.", "success")
+    flash("Cafe activated." if cafe.is_active else "Cafe deactivated.", "success")
     return redirect(url_for("admin_cafes"))
 
 
@@ -1761,6 +2062,9 @@ def import_cafe_csv(file_obj):
     reader = csv.DictReader(io.StringIO(text_data))
     if not reader.fieldnames or "name" not in {h.strip().lower() for h in reader.fieldnames}:
         raise ValueError("CSV must include a name column.")
+    headers = {h.strip().casefold() for h in reader.fieldnames}
+    if headers.intersection({"overture_id", "overture_confidence", "merged_source_ids", "upstream_sources"}):
+        raise ValueError("Overture candidates require the review-only import. Upload a verified cafe CSV here.")
     accepted, errors, seen = [], [], set()
     for line, raw in enumerate(reader, start=2):
         row = {(key or "").strip().lower(): (value or "").strip() for key, value in raw.items()}
@@ -1771,7 +2075,7 @@ def import_cafe_csv(file_obj):
             continue
         duplicate_in_file = any(same_cafe_identity(name, address, locality, *previous) for previous in seen)
         if duplicate_in_file or cafe_duplicate(name, address, locality):
-            errors.append(f"Row {line}: duplicate café skipped.")
+            errors.append(f"Row {line}: duplicate cafe skipped.")
             continue
         seen.add((name, address, locality))
         try:
@@ -1850,7 +2154,7 @@ def admin_csv_import():
     except (UnicodeDecodeError, csv.Error, ValueError) as exc:
         flash(f"CSV import stopped: {exc}", "danger")
         return redirect(url_for("admin_cafes"))
-    message = f"Imported {imported} café(s)."
+    message = f"Imported {imported} cafe{'' if imported == 1 else 's'}."
     if errors:
         message += " " + " ".join(errors[:8])
     flash(message, "success" if not errors else "warning")
@@ -1866,9 +2170,12 @@ def admin_delete_user(user_id):
             cafe.owner_id = None
             cafe.claim_status = "unclaimed"
             cafe.verification_status = "unverified"
-    for claim in CafeClaim.query.filter_by(claimant_id=user.id, status="pending").all():
+    for claim in CafeClaim.query.filter_by(claimant_id=user.id).filter(CafeClaim.active_cafe_id.isnot(None)).all():
+        if claim.cafe.approval_status == "pending":
+            claim.cafe.approval_status = "rejected"
         claim.cafe.claim_status = "unclaimed"
         claim.cafe.verification_status = "unverified"
+    listings.log(current_user(), "delete_account", "user", user.id, role=user.role)
     db.session.delete(user); db.session.commit(); flash("Account removed.", "info"); return redirect(url_for("admin_accounts"))
 
 
@@ -1916,7 +2223,7 @@ def database_error(error):
     elif mysql_errno == 1146:
         message = "The Brewdar tables are missing. Run init_db.py to create them."
     else:
-        message = "The café database is temporarily unavailable. Check the MySQL setup and try again."
+        message = "The cafe database is temporarily unavailable. Check the MySQL setup and try again."
     if request.path.startswith("/api/"):
         return jsonify(error=message), 503
     return render_template("error.html", code=503, message=message), 503
@@ -1929,7 +2236,7 @@ def forbidden(_): return render_template("error.html", code=403, message="You do
 @app.errorhandler(404)
 def not_found(_):
     if request.path.startswith("/api/"):
-        return jsonify(error="Café not found or the café ID is invalid."), 404
+        return jsonify(error="Cafe not found or the cafe ID is invalid."), 404
     return render_template("error.html", code=404, message="We couldn’t find that page."), 404
 
 

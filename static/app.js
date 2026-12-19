@@ -5,7 +5,7 @@ document.querySelectorAll('form').forEach((form) => {
         .reduce((total, input) => total + [...input.files].reduce((sum, file) => sum + file.size, 0), 0);
       if (event.target.matches('input[type="file"]') && totalBytes > 8 * 1024 * 1024) {
         event.target.value = '';
-        alert('The café photos must total 8 MB or less.');
+        alert('The cafe photos must total 8 MB or less.');
       }
     });
   }
@@ -86,20 +86,33 @@ const appShell = document.querySelector('.app-shell');
 if (appShell) {
   const sidebarToggle = appShell.querySelector('.sidebar-toggle');
   const backdrop = appShell.querySelector('.sidebar-backdrop');
-  const setSidebarOpen = (open) => {
+  const sidebar = appShell.querySelector('.app-sidebar');
+  const content = appShell.querySelector('.app-content');
+  const mobile = window.matchMedia('(max-width: 900px)');
+  const setSidebarOpen = (requested) => {
+    const open = mobile.matches && requested;
+    const wasOpen = appShell.classList.contains('nav-open');
     appShell.classList.toggle('nav-open', open);
     document.body.classList.toggle('sidebar-open', open);
-    sidebarToggle?.setAttribute('aria-expanded', String(open));
-    sidebarToggle?.setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
+    sidebarToggle.setAttribute('aria-expanded', String(open));
+    sidebarToggle.setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
+    sidebar.inert = mobile.matches && !open;
+    content.inert = open;
+    sidebarToggle.parentElement.inert = open;
+    if (open) {
+      // Move focus after the browser has made the drawer visible.
+      requestAnimationFrame(() => {
+        if (appShell.classList.contains('nav-open')) sidebar.querySelector('a')?.focus({ preventScroll: true });
+      });
+    } else if (wasOpen && mobile.matches) sidebarToggle.focus({ preventScroll: true });
   };
-  sidebarToggle?.addEventListener('click', () => setSidebarOpen(!appShell.classList.contains('nav-open')));
-  backdrop?.addEventListener('click', () => setSidebarOpen(false));
-  appShell.querySelectorAll('.app-sidebar a').forEach((link) => link.addEventListener('click', () => setSidebarOpen(false)));
+  setSidebarOpen(false);
+  mobile.addEventListener('change', () => setSidebarOpen(false));
+  sidebarToggle.addEventListener('click', () => setSidebarOpen(true));
+  backdrop.addEventListener('click', () => setSidebarOpen(false));
+  sidebar.querySelectorAll('a').forEach((link) => link.addEventListener('click', () => setSidebarOpen(false)));
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && appShell.classList.contains('nav-open')) setSidebarOpen(false);
-  });
-  window.addEventListener('resize', () => {
-    if (window.innerWidth > 900) setSidebarOpen(false);
   });
 }
 

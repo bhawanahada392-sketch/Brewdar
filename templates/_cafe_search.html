@@ -1,8 +1,8 @@
-<section class="home-search-section customer-search-section" aria-label="Search the café directory">
+<section class="home-search-section customer-search-section" aria-label="Search the cafe directory">
   <form class="home-search-form" action="{{url_for('cafes')}}" method="get">
     <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
-    <label class="visually-hidden" for="customer-cafe-search">Search cafés, locations and experiences</label>
-    <input id="customer-cafe-search" type="search" name="q" value="{{request.args.get('q','')}}" placeholder="Search cafes, locations and experiences..." autocomplete="off">
-    <button type="submit">Search cafés <i class="fa-solid fa-arrow-right"></i></button>
+    <label class="visually-hidden" for="customer-cafe-search">Search cafes, locations and experiences</label>
+    <input id="customer-cafe-search" type="search" name="q" value="{{request.args.get('q','')}}" placeholder="Search cafes" autocomplete="off">
+    <button type="submit">Search cafes <i class="fa-solid fa-arrow-right"></i></button>
   </form>
 </section>

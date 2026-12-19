@@ -1,0 +1,73 @@
+{% macro choice(field, label, options, saved) %}
+  {% set selected = request.form.get(field, '') if retry == 'preferences' else saved %}
+  <label for="pref-{{ field }}">{{ label }} (optional)</label>
+  <select id="pref-{{ field }}" name="{{ field }}" class="form-select">
+    <option value="">Leave unanswered</option>
+    {% for option in options %}
+      <option value="{{ option }}"{% if selected == option %} selected{% endif %}>{{ option }}</option>
+    {% endfor %}
+  </select>
+{% endmacro %}
+
+{% macro budget() %}
+  <fieldset>
+    <legend class="h6">Usual cafe budget per person (INR)</legend>
+    <p class="small" id="budget-help">Choose a range or enter your own. You can leave both amounts blank.</p>
+    <div class="d-flex flex-wrap gap-2 mb-3" data-presets hidden>
+      {% for low, high in presets %}
+        <button type="button" class="btn btn-sm btn-outline-coffee" data-low="{{ low }}" data-high="{{ high }}">₹{{ low }}–₹{{ high }}</button>
+      {% endfor %}
+    </div>
+    <div class="row g-3">
+      {% for field, label, saved in [('budget_min','Minimum',prefs.budget_min), ('budget_max','Maximum',prefs.budget_max)] %}
+        <div class="col-6">
+          <label for="pref-{{ field }}">{{ label }} (₹)</label>
+          <input class="form-control" id="pref-{{ field }}" type="number" name="{{ field }}"
+                 min="0" max="999999" step="1" inputmode="numeric" aria-describedby="budget-help"
+                 value="{{ request.form.get(field, '') if retry == 'preferences' else (saved if saved is not none else '') }}">
+        </div>
+      {% endfor %}
+    </div>
+    <span class="visually-hidden" role="status" data-budget-status></span>
+  </fieldset>
+{% endmacro %}
+
+{% macro tastes() %}
+  <p class="small">Choose as many cuisines and vibes as you like, or leave them blank.</p>
+  <div class="row g-3">
+    {% for field, label, options, saved in [('category','Cuisine',categories,prefs.cuisines), ('vibe','Vibe',vibes,prefs.vibes)] %}
+      {% set selected = request.form.getlist(field) if retry == 'preferences' else (saved or []) %}
+      <div class="col-md-6">
+        <details class="recommendation-facet" open>
+          <summary>{{ label }} <span aria-live="polite">{{ selected|length }} selected</span></summary>
+          <div class="facet-options" role="group" aria-label="{{ label }}">
+            {% for value in options %}
+              <label class="text-break"><input type="checkbox" name="{{ field }}" value="{{ value }}"
+                     {% if value in selected %}checked{% endif %}>{{ value }}</label>
+            {% else %}
+              <small>No {{ label|lower }} options listed yet.</small>
+            {% endfor %}
+          </div>
+        </details>
+      </div>
+    {% endfor %}
+  </div>
+{% endmacro %}
+
+{% macro photo() %}
+  <div class="d-flex flex-wrap align-items-center gap-3 mb-3" data-avatar>
+    {% if prefs.photo_name %}
+      <img class="rounded-circle" width="88" height="88" src="{{ url_for('student_photo', filename=prefs.photo_name) }}"
+           alt="Current profile photo" data-original>
+    {% else %}
+      <span class="customer-avatar" data-original aria-label="Default avatar" role="img">{{ user.username[:1]|upper }}</span>
+    {% endif %}
+    <img alt="New photo preview" class="rounded-circle object-fit-cover" width="88" height="88" data-preview hidden>
+    <button type="button" data-clear class="btn btn-sm btn-outline-coffee" hidden>Discard selection</button>
+  </div>
+  <label for="student-photo">{{ 'Choose a new photo' if prefs.photo_name else 'Choose a photo' }}</label>
+  <input id="student-photo" type="file" name="photo" class="form-control" accept="image/jpeg,image/png,image/webp"
+         aria-describedby="photo-help photo-feedback"{% if not step %} required{% endif %}>
+  <p class="small mt-2" id="photo-help">JPG, PNG or WebP up to 2 MB. Only you can see this photo.</p>
+  <p class="small" id="photo-feedback" role="status"></p>
+{% endmacro %}

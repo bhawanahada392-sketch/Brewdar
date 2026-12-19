@@ -511,6 +511,10 @@ def import_into_database(document):
                     existing = existing_by_osm.get(osm_identity)
                 if existing is not None:
                     report["skipped_existing_source"] += 1
+                    # A later JSON collection must not implicitly approve review-only CSV rows.
+                    if any(isinstance(s.source_data, dict) and s.source_data.get("review_only")
+                           for s in existing.sources):
+                        continue
                     if eligible and existing.approval_status == "pending" and existing.info_source != "owner_submission":
                         existing.approval_status = "approved"
                         existing.is_active = True

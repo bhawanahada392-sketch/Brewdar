@@ -10,6 +10,26 @@ depends_on = None
 
 
 def upgrade():
+    # Earlier 0001 builds sometimes created this table from live models.
+    # Also handle MySQL interruptions between CREATE TABLE and CREATE INDEX.
+    inspector = sa.inspect(op.get_bind())
+    if inspector.has_table("cafe_source"):
+        required = {"id", "cafe_id", "provider", "source_id", "source_url", "confidence",
+                    "licence_name", "licence_url", "attribution", "source_data",
+                    "collected_at", "created_at"}
+        columns = {c["name"] for c in inspector.get_columns("cafe_source")}
+        identities = [u["column_names"] for u in inspector.get_unique_constraints("cafe_source")]
+        links = inspector.get_foreign_keys("cafe_source")
+        if (not required <= columns or ["provider", "source_id"] not in identities
+                or not any(f["constrained_columns"] == ["cafe_id"] and
+                           f["referred_table"] == "cafe" and f["referred_columns"] == ["id"]
+                           for f in links)):
+            raise RuntimeError("Existing cafe_source does not match 0009. Inspect it before upgrading.")
+        if not any(i["name"] == "ix_cafe_source_cafe_id"
+                   for i in inspector.get_indexes("cafe_source")):
+            op.create_index("ix_cafe_source_cafe_id", "cafe_source", ["cafe_id"])
+        return
+
     op.create_table(
         "cafe_source",
         sa.Column("id", sa.Integer(), primary_key=True),

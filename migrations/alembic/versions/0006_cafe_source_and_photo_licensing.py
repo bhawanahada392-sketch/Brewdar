@@ -13,6 +13,16 @@ def upgrade():
     bind = op.get_bind()
     inspector = inspect(bind)
 
+    # This is the first revision ID longer than Alembic's default VARCHAR(32).
+    # Widen before the version update, preserving the existing marker and key.
+    if bind.dialect.name == "mysql":
+        marker = next(c for c in inspector.get_columns("alembic_version")
+                      if c["name"] == "version_num")
+        if (getattr(marker["type"], "length", None) or 64) < 64:
+            op.alter_column("alembic_version", "version_num",
+                            existing_type=marker["type"], existing_nullable=False,
+                            type_=sa.String(64))
+
     if inspector.has_table("cafe"):
         columns = {column["name"] for column in inspector.get_columns("cafe")}
         constraints = {item.get("name") for item in inspector.get_unique_constraints("cafe")}

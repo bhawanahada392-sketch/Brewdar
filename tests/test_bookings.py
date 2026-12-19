@@ -2,7 +2,7 @@ from datetime import date, datetime, time, timedelta
 
 from tests.test_public_directory import BrewdarWorkflowTests
 from app import app, db
-from models import Booking, Notification
+from models import Booking, Notification, Cafe, CafeTable
 
 
 class BookingWorkflowTests(BrewdarWorkflowTests):
@@ -33,6 +33,8 @@ class BookingWorkflowTests(BrewdarWorkflowTests):
 
     def test_owner_transitions_notes_ownership_and_user_cancel(self):
         with app.app_context():
+            db.session.get(Cafe, self.owned_id).booking_minutes = 60
+            db.session.add(CafeTable(cafe_id=self.owned_id, number=1, seats=2))
             booking = Booking(cafe_id=self.owned_id, user_id=self.student_id,
                               booking_date=date.today()+timedelta(days=1), booking_time=time(18), party_size=2)
             db.session.add(booking); db.session.commit(); booking_id=booking.id
@@ -57,7 +59,7 @@ class BookingWorkflowTests(BrewdarWorkflowTests):
         self.assertEqual(self.post(f"/owner/booking/{booking_id}/reject", {"owner_note":"Fully booked"}).status_code,302)
         with app.app_context():
             self.assertEqual(db.session.get(Booking,booking_id).status,"rejected")
-            booking=Booking(cafe_id=self.owned_id,user_id=self.student_id,booking_date=date.today(),booking_time=time(10),party_size=2,status="confirmed")
+            booking=Booking(cafe_id=self.owned_id,user_id=self.student_id,booking_date=date.today()-timedelta(days=1),booking_time=time(10),party_size=2,status="confirmed")
             db.session.add(booking); db.session.commit(); completed_id=booking.id
         self.assertEqual(self.post(f"/owner/booking/{completed_id}/complete").status_code,302)
         with app.app_context():

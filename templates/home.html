@@ -1,10 +1,10 @@
 {% extends 'base.html' %}
-{% block title %}Discover Kota cafés{% endblock %}
+{% block title %}Discover Kota cafes{% endblock %}
 {% block content %}
 <div class="customer-app customer-home">
   <div class="customer-main">
     <section class="customer-hero">
-      <div class="customer-hero-copy"><span>YOUR KOTA CAFÉ GUIDE</span><h1>Your next favourite corner is waiting.</h1><p>What’s the vibe today? We’ll help you find a café that fits.</p><a class="customer-hero-button" href="{{url_for('cafes')}}">Explore cafés <i class="fa-solid fa-arrow-right"></i></a></div>
+      <div class="customer-hero-copy"><span>YOUR KOTA CAFE GUIDE</span><h1>Your next favourite corner is waiting.</h1><p>What’s the vibe today? We’ll help you find a cafe that fits.</p><a class="customer-hero-button" href="{{url_for('cafes')}}">Explore cafes <i class="fa-solid fa-arrow-right"></i></a></div>
     </section>
 
     {% include '_cafe_search.html' %}
@@ -12,25 +12,25 @@
     <section class="home-discovery-highlights">
       <div class="customer-section-heading"><div><span class="eyebrow">A LITTLE SOMETHING EXTRA</span><h2>Offers & happenings.</h2></div><div class="home-highlight-links"><a href="{{url_for('offers')}}">All offers <i class="fa-solid fa-arrow-right"></i></a><a href="{{url_for('events')}}">All events <i class="fa-solid fa-arrow-right"></i></a></div></div>
       <div class="home-highlight-grid">
-        <section class="home-highlight-panel home-offers-panel"><div class="home-highlight-title"><span class="home-highlight-icon"><i class="fa-solid fa-ticket"></i></span><div><span class="eyebrow">GOOD COFFEE, BETTER DEALS</span><h3>Special offers</h3></div><a href="{{url_for('offers')}}" aria-label="See all café offers"><i class="fa-solid fa-arrow-right"></i></a></div>
+        <section class="home-highlight-panel home-offers-panel"><div class="home-highlight-title"><span class="home-highlight-icon"><i class="fa-solid fa-ticket"></i></span><div><span class="eyebrow">GOOD COFFEE, BETTER DEALS</span><h3>Special offers</h3></div><a href="{{url_for('offers')}}" aria-label="See all cafe offers"><i class="fa-solid fa-arrow-right"></i></a></div>
           <div class="home-mini-grid">{% for offer in offers %}<article class="home-mini-card">
-            <div class="home-mini-image">{% if offer.cafe.approved_photos %}<img src="{{cafe_cover(offer.cafe)}}" alt="{{offer.cafe.name}} café">{% else %}<div class="photo-placeholder cafe-photo-fallback" role="img" aria-label="Café photograph coming soon"><span>Photo coming soon</span></div>{% endif %}<span class="home-mini-badge"><i class="fa-solid fa-sparkles"></i> Offer</span></div>
-            <div class="home-mini-copy"><span class="eyebrow">{{offer.cafe.locality or 'Kota'}}</span><h4>{{offer.title}}</h4><p>{{offer.discount_details or offer.description or 'Offer details are available at the café.'}}</p>{% if offer.valid_until %}<small>Until {{offer.valid_until.strftime('%b %d, %Y')}}</small>{% endif %}<a href="{{url_for('cafe_detail',cafe_id=offer.cafe_id)}}">{{offer.cafe.name}} <i class="fa-solid fa-arrow-right"></i></a></div>
+            <div class="home-mini-image">{% if offer.cafe.approved_photos %}<img src="{{cafe_cover(offer.cafe)}}" alt="{{offer.cafe.name}} cafe">{% else %}<div class="photo-placeholder cafe-photo-fallback" role="img" aria-label="Cafe photograph coming soon"><span>Photo coming soon</span></div>{% endif %}<span class="home-mini-badge"><i class="fa-solid fa-sparkles"></i> Offer</span></div>
+            <div class="home-mini-copy"><span class="eyebrow">{{offer.cafe.locality or 'Kota'}}</span><h4>{{offer.title}}</h4><p>{{offer.discount_details or offer.description or 'Offer details are available at the cafe.'}}</p>{% if offer.valid_until %}<small>Until {{offer.valid_until.strftime('%b %d, %Y')}}</small>{% endif %}<a href="{{url_for('cafe_detail',cafe_id=offer.cafe_id)}}">{{offer.cafe.name}} <i class="fa-solid fa-arrow-right"></i></a></div>
           </article>{% else %}<div class="home-highlight-empty"><i class="fa-solid fa-ticket"></i><p>No active offers are listed right now.</p><a href="{{url_for('offers')}}">Explore offers</a></div>{% endfor %}</div>
         </section>
-        <section class="home-highlight-panel home-events-panel"><div class="home-highlight-title"><span class="home-highlight-icon"><i class="fa-regular fa-calendar"></i></span><div><span class="eyebrow">MAKE A LITTLE PLAN</span><h3>Coming up</h3></div><a href="{{url_for('events')}}" aria-label="See all café events"><i class="fa-solid fa-arrow-right"></i></a></div>
+        <section class="home-highlight-panel home-events-panel"><div class="home-highlight-title"><span class="home-highlight-icon"><i class="fa-regular fa-calendar"></i></span><div><span class="eyebrow">MAKE A LITTLE PLAN</span><h3>Coming up</h3></div><a href="{{url_for('events')}}" aria-label="See all cafe events"><i class="fa-solid fa-arrow-right"></i></a></div>
           <div class="home-event-list">{% for event in events %}<article class="home-event-mini">
-            <div class="home-event-date">{% if event.event_date %}<b>{{event.event_date.strftime('%d')}}</b><span>{{event.event_date.strftime('%b')}}</span>{% else %}<i class="fa-regular fa-calendar"></i>{% endif %}</div><div class="home-event-copy"><h4>{{event.title}}</h4><p>{{event.cafe.name}} · {{event.cafe.locality or 'Kota'}}</p><small>{{event.description or 'Event details available at the café.'}}</small></div><a href="{{url_for('cafe_detail',cafe_id=event.cafe_id)}}" aria-label="Event details for {{event.title}}"><i class="fa-solid fa-arrow-right"></i></a>
-          </article>{% else %}<div class="home-highlight-empty"><i class="fa-regular fa-calendar"></i><p>No upcoming café events are listed yet.</p><a href="{{url_for('events')}}">Browse events</a></div>{% endfor %}</div>
+            <div class="home-event-date">{% if event.event_date %}<b>{{event.event_date.strftime('%d')}}</b><span>{{event.event_date.strftime('%b')}}</span>{% else %}<i class="fa-regular fa-calendar"></i>{% endif %}</div><div class="home-event-copy"><h4>{{event.title}}</h4><p>{{event.cafe.name}} · {{event.cafe.locality or 'Kota'}}</p><small>{{event.description or 'Event details available at the cafe.'}}</small></div><a href="{{url_for('cafe_detail',cafe_id=event.cafe_id)}}" aria-label="Event details for {{event.title}}"><i class="fa-solid fa-arrow-right"></i></a>
+          </article>{% else %}<div class="home-highlight-empty"><i class="fa-regular fa-calendar"></i><p>No upcoming cafe events are listed yet.</p><a href="{{url_for('events')}}">Browse events</a></div>{% endfor %}</div>
         </section>
       </div>
     </section>
 
     <section class="mood-section home-mood-section"><div class="customer-section-heading"><div><span class="eyebrow">START WITH A FEELING</span><h2>Explore by mood</h2></div><a href="{{url_for('cafes',sort='match')}}">Find your vibe <i class="fa-solid fa-arrow-right"></i></a></div><div class="mood-grid">
-      {% for vibe_option in vibe_options %}<a href="{{url_for('cafes',vibe=vibe_option,sort='match')}}"><i class="fa-solid fa-mug-hot"></i><span>{{vibe_option}}</span></a>{% else %}<a href="{{url_for('cafes',sort='match')}}"><i class="fa-solid fa-mug-hot"></i><span>Explore all cafés</span></a>{% endfor %}
+      {% for vibe_option in vibe_options %}<a href="{{url_for('cafes',vibe=vibe_option,sort='match')}}"><i class="fa-solid fa-mug-hot"></i><span>{{vibe_option}}</span></a>{% else %}<a href="{{url_for('cafes',sort='match')}}"><i class="fa-solid fa-mug-hot"></i><span>Explore all cafes</span></a>{% endfor %}
     </div></section>
 
-    <section class="customer-recommendations home-cafe-section"><div class="customer-section-heading"><div><span class="eyebrow">KOTA, READY TO EXPLORE</span><h2>Cafés to know.</h2><p>Good places for the mood you’re in.</p></div><span class="home-listing-count">{{cafes|length}} places to start</span></div><div class="customer-cafes">{% include '_cards.html' %}</div><div class="home-explore-more"><a class="btn btn-coffee" href="{{url_for('cafes')}}">Explore all cafés <i class="fa-solid fa-arrow-right"></i></a></div></section>
+    <section class="customer-recommendations home-cafe-section"><div class="customer-section-heading"><div><span class="eyebrow">KOTA, READY TO EXPLORE</span><h2>Cafes to know.</h2><p>Good places for the mood you’re in.</p></div><span class="home-listing-count">{{cafes|length}} place{{ '' if cafes|length == 1 else 's' }} to start</span></div><div class="customer-cafes">{% include '_cards.html' %}</div><div class="home-explore-more"><a class="btn btn-coffee" href="{{url_for('cafes')}}">Explore all cafes <i class="fa-solid fa-arrow-right"></i></a></div></section>
   </div>
 </div>
 {% endblock %}

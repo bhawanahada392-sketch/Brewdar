@@ -1,1 +1,32 @@
 Alembic migration scripts for the Brewdar SQLAlchemy schema.
+
+MySQL initialization and migration compatibility
+------------------------------------------------
+
+For init_db.py use MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD
+and MYSQL_DATABASE. Leave DATABASE_URL unset. The direct connector and
+the Flask subprocesses must use the same target. For a schema-only upgrade
+run python -m flask --app app db upgrade. This does not run the CSV seed.
+
+Compatibility repairs to the historical chain at dc6df19
+* 0001 now constructs the original 17-table model snapshot from d8be76f
+  (migrations/baseline_0001.py) instead of importing the latest models.
+* 0006 expands MySQL alembic_version.version_num before recording the
+  first ID longer than 32 characters. Both 0006 and 0007 exceed that width.
+* 0009 and 0010 recognize objects pre-created by earlier 0001 builds.
+  The guards check key structural requirements and preserve existing rows.
+  Stop and inspect incompatible schemas. Do not stamp over failures.
+
+These are replay repairs. A new revision after 0010 cannot repair failures
+that prevent reaching 0010. No revision identifiers, parents, or applied
+version rows are replaced. Already-applied steps are not run again.
+Use new revisions for future schema changes. Keep the snapshot frozen.
+
+Opt-in verification
+-------------------
+Use a dedicated local MySQL instance with MYSQL_HOST=127.0.0.1, an explicit
+non-default MYSQL_PORT and a private account with rights to create unique
+brew_test_* schemas. Set BREWDAR_TEST_MYSQL_DIR to the instance's absolute
+data directory. Run python -m unittest -v tests.test_mysql_init from the
+repository root. Tests check the server directory and port before writing
+and leave their synthetic schemas on that disposable instance for inspection.

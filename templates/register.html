@@ -1,18 +1,18 @@
-{% extends 'base.html' %}{% block title %}Create your Brewdar account{% endblock %}{% block content %}
+{% extends 'base.html' %}{% block title %}Create your account{% endblock %}{% block content %}
 {% set owner_signup = request.args.get('role') == 'owner' %}
 <section class="auth-split" data-spotlight-root>
   <div class="auth-visual spotlight-surface" aria-hidden="true"></div>
   <div class="spotlight-veil" aria-hidden="true"></div>
   <div class="auth-visual-copy">
-    <a class="auth-brand brand-wordmark" href="{{url_for('login')}}">brewdar</a>
-    <span class="auth-tagline">FIND YOUR VIBE. DISCOVER YOUR CAFÉ.</span>
-    <h1>Your next<br>favourite spot.</h1><p>Explore local cafés, save your favourites, and make a little plan.</p>
+    <a class="auth-brand brand-wordmark" href="{{url_for('login')}}">Brewdar</a>
+    <span class="auth-tagline">FIND YOUR VIBE. DISCOVER YOUR CAFE.</span>
+    <h1>Your next<br>favourite spot.</h1><p>Explore local cafes, save your favourites, and make a little plan.</p>
     <div class="auth-location"><i class="fa-solid fa-location-dot"></i> KOTA, RAJASTHAN</div>
   </div>
   <div class="auth-panel"><div class="auth-form">
-    <span class="eyebrow">{% if owner_signup %}KOTA CAFÉ PARTNER{% else %}A BETTER KIND OF COFFEE RUN{% endif %}</span>
+    <span class="eyebrow">{% if owner_signup %}KOTA CAFE PARTNER{% else %}A BETTER KIND OF COFFEE RUN{% endif %}</span>
     <h1>{% if owner_signup %}Partner with Brewdar{% else %}Welcome to Brewdar!{% endif %}</h1>
-    <p class="muted">{% if owner_signup %}Create your owner account to submit or claim a café.{% else %}Create an account and find places worth coming back to.{% endif %}</p>
+    <p class="muted">{% if owner_signup %}Create your owner account to submit or claim a cafe.{% else %}Create an account and find places worth coming back to.{% endif %}</p>
     <form method="post">{{csrf_field()}}<input type="hidden" name="role" value="{{'owner' if owner_signup else 'student'}}">
       <label for="username">Full name</label><div class="auth-input-wrap"><i class="fa-regular fa-user"></i><input class="form-control" id="username" name="username" autocomplete="name" maxlength="80" placeholder="Your name" required></div>
       <label for="email">Email address</label><div class="auth-input-wrap"><i class="fa-regular fa-envelope"></i><input class="form-control" id="email" name="email" type="email" autocomplete="email" maxlength="160" placeholder="you@example.com" required></div>
@@ -20,7 +20,7 @@
       <label for="confirm-password">Confirm password</label><div class="password-wrap auth-input-wrap"><i class="fa-solid fa-lock"></i><input class="form-control" id="confirm-password" name="confirm_password" type="password" minlength="12" autocomplete="new-password" placeholder="Enter it again" required><button class="password-toggle" type="button" data-toggle-password="confirm-password" aria-label="Show password"><i class="fa-regular fa-eye"></i></button></div>
       <button class="btn btn-coffee w-100 auth-submit" type="submit">Create account <i class="fa-solid fa-arrow-right ms-2"></i></button>
     </form>
-    {% if not owner_signup %}<div class="auth-divider"><span>CAFÉ OWNER?</span></div><a class="auth-partner-link" href="{{url_for('register',role='owner')}}"><i class="fa-solid fa-handshake-angle" aria-hidden="true"></i><span><b>Partner with Brewdar</b><small>Register your café and grow your business.</small></span><i class="fa-solid fa-arrow-right ms-auto" aria-hidden="true"></i></a>{% endif %}
+    {% if not owner_signup %}<div class="auth-divider"><span>CAFE OWNER?</span></div><a class="auth-partner-link" href="{{url_for('register',role='owner')}}"><i class="fa-solid fa-handshake-angle" aria-hidden="true"></i><span><b>Partner with Brewdar</b><small>Register your cafe and grow your business.</small></span><i class="fa-solid fa-arrow-right ms-auto" aria-hidden="true"></i></a>{% endif %}
     <p class="auth-bottom-link">Already have an account? <a href="{{url_for('login',next=request.args.get('next',''))}}">Log in</a></p>
   </div></div>
 </section>{% endblock %}

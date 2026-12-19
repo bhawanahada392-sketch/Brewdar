@@ -2,13 +2,13 @@
 {% block title %}Admin overview{% endblock %}
 {% block content %}
 <div class="admin-page">
-  <section class="page-hero container"><span class="eyebrow">BREWDAR ADMINISTRATION</span><h1>Directory control room.</h1><p>Review submissions, keep listing information accurate, and support the Brewdar community.</p><a class="btn btn-coffee" href="{{ url_for('admin_cafe_form') }}"><i class="fa-solid fa-plus"></i> Add café record</a></section>
+  <section class="page-hero container"><span class="eyebrow">Brewdar administration</span><h1>Directory control room.</h1><p>Review submissions, keep listing information accurate, and support the Brewdar community.</p><a class="btn btn-coffee" href="{{ url_for('admin_cafe_form') }}"><i class="fa-solid fa-plus"></i> Add cafe record</a></section>
   <section class="container section admin-overview">
-    <div class="admin-stats"><div><small>Accounts</small><b>{{ account_count }}</b></div><div><small>Café records</small><b>{{ cafe_count }}</b></div><div><small>Pending claims</small><b>{{ pending_claim_count }}</b></div><div><small>Approved / rejected claims</small><b>{{ approved_claim_count }} / {{ rejected_claim_count }}</b></div></div>
+    <div class="admin-stats"><div><small>Accounts</small><b>{{ account_count }}</b></div><div><small>Cafe records</small><b>{{ cafe_count }}</b></div><div><small>Pending claims</small><b>{{ pending_claim_count }}</b></div><div><small>Approved / rejected claims</small><b>{{ approved_claim_count }} / {{ rejected_claim_count }}</b></div></div>
     <div class="admin-shortcuts">
-      <a href="{{ url_for('admin_cafes') }}"><i class="fa-solid fa-store"></i><span><b>Café directory</b><small>Manage listings and imports</small></span><i class="fa-solid fa-arrow-right"></i></a>
-      <a href="{{ url_for('admin_claims') }}"><i class="fa-solid fa-shield-halved"></i><span><b>Ownership claims</b><small>{{ claim_count }} open for review</small></span><i class="fa-solid fa-arrow-right"></i></a>
-      <a href="{{ url_for('admin_moderation') }}"><i class="fa-solid fa-list-check"></i><span><b>Content moderation</b><small>{{ moderation_count }} item{{ '' if moderation_count == 1 else 's' }} waiting</small></span><i class="fa-solid fa-arrow-right"></i></a>
+      <a href="{{ url_for('admin_cafes') }}"><i class="fa-solid fa-store"></i><span><b>Cafe directory</b><small>{{ active_cafe_count }} public · {{ correction_count }} correction{{ '' if correction_count == 1 else 's' }}</small></span><i class="fa-solid fa-arrow-right"></i></a>
+      <a href="{{ url_for('admin_claims') }}"><i class="fa-solid fa-shield-halved"></i><span><b>Claims & new listings</b><small>{{ claim_count }} open for review</small></span><i class="fa-solid fa-arrow-right"></i></a>
+      <a href="{{ url_for('admin_moderation') }}"><i class="fa-solid fa-list-check"></i><span><b>Content moderation</b><small>{{ moderation_count }} item{{ '' if moderation_count == 1 else 's' }} waiting · {{ photo_count }} photo{{ '' if photo_count == 1 else 's' }}</small></span><i class="fa-solid fa-arrow-right"></i></a>
       <a href="{{ url_for('admin_contacts') }}"><i class="fa-regular fa-envelope"></i><span><b>Contact inbox</b><small>{{ contact_count }} open message{{ '' if contact_count == 1 else 's' }}</small></span><i class="fa-solid fa-arrow-right"></i></a>
     </div>
     {% if latest_contact %}<article class="admin-row admin-overview-message"><div><span class="status status-pending">latest message</span><h3>{{ latest_contact.name }} · {{ latest_contact.email }}</h3><p>{{ latest_contact.message }}</p></div><a class="btn btn-sm btn-outline-coffee" href="{{ url_for('admin_contacts') }}">Open inbox</a></article>{% endif %}

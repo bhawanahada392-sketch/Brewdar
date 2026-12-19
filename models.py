@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import re
 from flask_sqlalchemy import SQLAlchemy
 
@@ -9,7 +9,22 @@ def utcnow():
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+class LoginSession(db.Model):
+    digest = db.Column(db.String(64), primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
+    expires_at = db.Column(db.DateTime, nullable=False, index=True)
+
+
+class AuthLimit(db.Model):
+    bucket = db.Column(db.String(64), primary_key=True)
+    attempts = db.Column(db.Integer, nullable=False)
+    expires_at = db.Column(db.DateTime, nullable=False, index=True)
+
+
 class User(db.Model):
+    __table_args__ = (db.CheckConstraint("role IN ('student', 'owner', 'admin')", name="ck_user_role"),)
+    reset_digest = db.Column(db.String(64), unique=True, index=True)
+    reset_expires_at = db.Column(db.DateTime)
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(80), nullable=False)
     email = db.Column(db.String(160), unique=True, nullable=False, index=True)
@@ -23,10 +38,32 @@ class User(db.Model):
     notifications = db.relationship("Notification", back_populates="user", cascade="all, delete-orphan")
 
 
+class StudentProfile(db.Model):
+    """Optional private data. An absent row or null step never triggers onboarding."""
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), primary_key=True)
+    step = db.Column(db.Integer)
+    gender = db.Column(db.String(32))
+    age_group = db.Column(db.String(20))
+    budget_min = db.Column(db.Integer)
+    budget_max = db.Column(db.Integer)
+    cuisines = db.Column(db.JSON)
+    vibes = db.Column(db.JSON)
+    photo_name = db.Column(db.String(40))
+    photo = db.deferred(db.Column(db.LargeBinary(length=1048576)))
+    __table_args__ = (
+        db.CheckConstraint("step IS NULL OR step BETWEEN 1 AND 5", name="ck_student_step"),
+        db.CheckConstraint("(budget_min IS NULL AND budget_max IS NULL) OR "
+                           "(budget_min IS NOT NULL AND budget_max IS NOT NULL AND "
+                           "budget_min >= 0 AND budget_min <= budget_max AND budget_max <= 999999)",
+                           name="ck_student_budget"),
+    )
+
+
 class Cafe(db.Model):
     __table_args__ = (
         db.CheckConstraint("claim_status IN ('unclaimed', 'pending', 'claimed')", name="ck_cafe_claim_status"),
         db.UniqueConstraint("osm_type", "osm_id", name="uq_cafe_osm_identity"),
+        db.CheckConstraint("booking_minutes BETWEEN 1 AND 1440", name="ck_cafe_minutes"),
         db.Index("ix_cafe_vibe", "vibe"),
         db.Index("ix_cafe_avg_cost", "avg_cost"),
         db.Index("ix_cafe_name", "name"),
@@ -48,6 +85,8 @@ class Cafe(db.Model):
     # Public directory fields. Legacy columns remain available for compatibility.
     contact = db.Column(db.String(160), nullable=True)
     email = db.Column(db.String(160), nullable=True)
+    booking_minutes = db.Column(db.Integer)
+    booking_tables = db.relationship("CafeTable", cascade="all, delete-orphan", order_by="CafeTable.number")
     opening_hours = db.Column(db.Text, nullable=True)
     cuisine = db.Column(db.String(160), nullable=True, index=True)
     price_range = db.Column(db.String(80), nullable=True, index=True)
@@ -262,10 +301,36 @@ class Review(db.Model):
     user = db.relationship("User")
 
 
+class CafeTable(db.Model):
+    __table_args__ = (db.CheckConstraint("number > 0 AND seats > 0", name="ck_cafe_table_size"),
+                      {"mysql_engine": "InnoDB"})
+    cafe_id = db.Column(db.Integer, db.ForeignKey("cafe.id", ondelete="CASCADE"), primary_key=True)
+    number = db.Column(db.Integer, primary_key=True)
+    seats = db.Column(db.Integer, nullable=False)
+
+
+class BookingMinute(db.Model):
+    """Only one reservation can occupy a given café table in a given minute."""
+    __table_args__ = (
+        db.ForeignKeyConstraint(["cafe_id", "table_number"], ["cafe_table.cafe_id", "cafe_table.number"],
+                                name="fk_minute_inventory"),
+        db.ForeignKeyConstraint(["booking_id", "cafe_id", "table_number"],
+                                ["booking.id", "booking.cafe_id", "booking.table_number"],
+                                name="fk_minute_booking", ondelete="CASCADE"),
+        {"mysql_engine": "InnoDB"},
+    )
+    cafe_id = db.Column(db.Integer, primary_key=True)
+    table_number = db.Column(db.Integer, primary_key=True)
+    starts_at = db.Column(db.DateTime, primary_key=True)
+    booking_id = db.Column(db.Integer, nullable=False)
+
+
 class Booking(db.Model):
     __table_args__ = (
         db.CheckConstraint("status IN ('pending', 'confirmed', 'rejected', 'cancelled', 'completed')", name="ck_booking_status"),
         db.CheckConstraint("party_size BETWEEN 1 AND 20", name="ck_booking_party_size"),
+        db.CheckConstraint("duration_minutes BETWEEN 1 AND 1440", name="ck_booking_minutes"),
+        db.UniqueConstraint("id", "cafe_id", "table_number", name="uq_booking_table"),
         db.Index("ix_booking_cafe_date", "cafe_id", "booking_date"),
     )
     id = db.Column(db.Integer, primary_key=True)
@@ -273,6 +338,19 @@ class Booking(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)
     booking_date = db.Column(db.Date, nullable=False, index=True)
     booking_time = db.Column(db.Time, nullable=False)
+    table_number = db.Column(db.Integer)
+    duration_minutes = db.Column(db.Integer)
+
+    @property
+    def starts_at(self):
+        return datetime.combine(self.booking_date, self.booking_time)
+
+    @property
+    def ends_at(self):
+        if self.duration_minutes is None:
+            return None
+        return self.starts_at + timedelta(minutes=self.duration_minutes)
+
     party_size = db.Column(db.Integer, nullable=False, default=2)
     note = db.Column(db.String(500), nullable=True)
     owner_note = db.Column(db.String(300), nullable=True)
@@ -360,3 +438,22 @@ class ContactMessage(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
     resolved_at = db.Column(db.DateTime, nullable=True)
     user = db.relationship("User")
+
+
+class ListingChange(db.Model):
+    """At most one open correction per café. Final decisions live in the activity log."""
+    id = db.Column(db.Integer, primary_key=True)
+    cafe_id = db.Column(db.Integer, db.ForeignKey("cafe.id", ondelete="CASCADE"), unique=True, nullable=False)
+    owner_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
+    before = db.Column(db.JSON, nullable=False)
+    proposed = db.Column(db.JSON, nullable=False)
+    created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    cafe = db.relationship("Cafe")
+    owner = db.relationship("User")
+
+
+class ListingImage(db.Model):
+    photo_id = db.Column(db.Integer, db.ForeignKey("cafe_photo.id", ondelete="CASCADE"), primary_key=True)
+    owner_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
+    cover = db.Column(db.Boolean, nullable=False)
+    data = db.deferred(db.Column(db.LargeBinary(length=8388608), nullable=False))

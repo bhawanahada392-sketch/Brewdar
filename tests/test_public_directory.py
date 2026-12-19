@@ -10,7 +10,7 @@ from pathlib import Path
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
 from app import app, db
-from models import (ActivityLog, Booking, Cafe, CafeClaim, CafePhoto, CafeView, Event,
+from models import (ActivityLog, Booking, CafeTable, Cafe, CafeClaim, CafePhoto, CafeView, Event,
                     CafePhotoCandidate, Favourite, MenuCategory, MenuImport, MenuImportItem, MenuItem,
                     Notification, Offer, Review, User)
 from migrations.public_directory import upgrade
@@ -49,6 +49,13 @@ class BrewdarWorkflowTests(unittest.TestCase):
 
     def login(self, user_id):
         with self.client.session_transaction() as session:
+            from auth import LoginSession, digest, utcnow
+            nonce = os.urandom(32).hex()
+            with app.app_context():
+                db.session.add(LoginSession(user_id=user_id, digest=digest(nonce),
+                                            expires_at=utcnow() + timedelta(hours=1)))
+                db.session.commit()
+            session["login_nonce"] = nonce
             session["user_id"] = user_id
             session["csrf_token"] = "csrf-test"
 
@@ -212,7 +219,7 @@ class BrewdarWorkflowTests(unittest.TestCase):
         self.post(f"/admin/claim/{claim_id}/reject")
         self.assertIn(b"Rejected claims", self.client.get("/admin/claims").data)
         with app.app_context():
-            self.assertEqual(db.session.get(Cafe, cafe_id).approval_status, "pending")
+            self.assertEqual(db.session.get(Cafe, cafe_id).approval_status, "rejected")
             self.assertIsNone(db.session.get(Cafe, cafe_id).owner_id)
             partner_id = User.query.filter_by(email="partner@test.local").one().id
         self.login(partner_id)
@@ -249,6 +256,10 @@ class BrewdarWorkflowTests(unittest.TestCase):
         self.assertIn(b"Thanks for visiting", self.client.get(f"/cafe/{self.owned_id}").data)
 
     def test_booking_requests_owner_decisions_and_notifications(self):
+        with app.app_context():
+            db.session.get(Cafe, self.owned_id).booking_minutes = 45
+            db.session.add(CafeTable(cafe_id=self.owned_id, number=1, seats=4))
+            db.session.commit()
         self.login(self.student_id)
         response = self.post(f"/cafe/{self.owned_id}/booking", {"date": (date.today() + timedelta(days=1)).isoformat(), "time": "14:30", "party_size": "3", "note": "Window table"})
         self.assertEqual(response.status_code, 302)
@@ -439,7 +450,7 @@ class BrewdarWorkflowTests(unittest.TestCase):
         self.login(self.admin_id)
         admin_response = self.client.get("/")
         self.assertEqual(admin_response.status_code, 302)
-        self.assertIn("/admin/dashboard", admin_response.location)
+        self.assertEqual("/admin", admin_response.location)
         self.assertIn(b'aria-label="Administrator navigation"', self.client.get(admin_response.location).data)
 
     def test_pending_offers_and_events_are_not_public_until_admin_approval(self):

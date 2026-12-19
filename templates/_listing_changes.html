@@ -1,0 +1,34 @@
+{% macro compare_fields(before, proposed) %}
+  <dl class="mb-2 text-break">
+    {% for key, value in proposed.items() %}
+      <dt>{{ listing_fields.get(key, key|replace('_',' ')|title) }}</dt>
+      <dd>{{ before.get(key) if before.get(key) is not none else 'Unavailable' }}
+        <span aria-hidden="true"> → </span><span class="visually-hidden">to</span>
+        <strong>{{ value if value is not none else 'Unavailable' }}</strong>
+      </dd>
+    {% endfor %}
+  </dl>
+{% endmacro %}
+
+{% macro review(change) %}
+  <article class="admin-row claim-row">
+    <div>
+      <span class="status status-pending">Pending correction</span>
+      <h3>{{ change.cafe.name }}</h3>
+      <p>{{ change.owner.email }} · {{ change.created_at.strftime('%Y-%m-%d') }}</p>
+      {{ compare_fields(change.before, change.proposed) }}
+      {% if not change.cafe.is_active %}<p>This listing is hidden. Approval is paused.</p>{% endif %}
+    </div>
+    <div class="admin-claim-actions">
+      {% for action in ['approve', 'reject'] %}
+        <form method="post" action="{{ url_for('admin_correction', change_id=change.id, action=action) }}"
+              data-confirm="{{ 'Publish these changes to ' if action == 'approve' else 'Reject these changes to ' }}{{ change.cafe.name }}?">
+          {{ csrf_field() }}
+          <input class="form-control form-control-sm" name="admin_note" maxlength="1000" aria-label="{{ action|title }} correction note for {{change.cafe.name}}" placeholder="Optional note for owner">
+          <button class="btn btn-sm {{ 'btn-coffee' if action == 'approve' else 'btn-outline-danger' }}"
+                  {% if action == 'approve' and not change.cafe.is_active %}disabled{% endif %}>{{ action|title }} correction</button>
+        </form>
+      {% endfor %}
+    </div>
+  </article>
+{% endmacro %}

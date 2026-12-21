@@ -41,6 +41,8 @@ class User(db.Model):
 class StudentProfile(db.Model):
     """Optional private data. An absent row or null step never triggers onboarding."""
     user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), primary_key=True)
+    # For guided accounts, step is the first unsaved step, independent of Back.
+    guided_onboarding = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
     step = db.Column(db.Integer)
     gender = db.Column(db.String(32))
     age_group = db.Column(db.String(20))
@@ -57,6 +59,12 @@ class StudentProfile(db.Model):
                            "budget_min >= 0 AND budget_min <= budget_max AND budget_max <= 999999)",
                            name="ck_student_budget"),
     )
+
+
+def clean_price_range(value):
+    """Keep display labels meaningful without rewriting imported prices."""
+    text = (value or "").strip(" /\t\r\n")
+    return re.sub(r"\s*/{2,}\s*", " – ", text) or None
 
 
 class Cafe(db.Model):
@@ -86,6 +94,11 @@ class Cafe(db.Model):
     contact = db.Column(db.String(160), nullable=True)
     email = db.Column(db.String(160), nullable=True)
     booking_minutes = db.Column(db.Integer)
+    settings_version = db.Column(db.Integer, default=0, nullable=False, server_default="0")
+    booking_from = db.Column(db.Time)
+    booking_until = db.Column(db.Time)
+    booking_blocks = db.relationship("BookingBlock", cascade="all, delete-orphan",
+                                     order_by="BookingBlock.starts_at")
     booking_tables = db.relationship("CafeTable", cascade="all, delete-orphan", order_by="CafeTable.number")
     opening_hours = db.Column(db.Text, nullable=True)
     cuisine = db.Column(db.String(160), nullable=True, index=True)
@@ -135,7 +148,7 @@ class Cafe(db.Model):
 
     @property
     def display_price_range(self):
-        return self.price_range or self.budget_range
+        return clean_price_range(self.price_range) or clean_price_range(self.budget_range)
 
     @property
     def approved_photos(self):
@@ -284,6 +297,7 @@ class Event(db.Model):
 
 
 class Review(db.Model):
+    booking_id = db.Column(db.Integer, db.ForeignKey("booking.id"), unique=True)
     __table_args__ = (
         db.CheckConstraint("rating BETWEEN 1 AND 5", name="ck_review_rating_range"),
         db.CheckConstraint("status IN ('pending', 'approved', 'rejected')", name="ck_review_status"),
@@ -301,7 +315,19 @@ class Review(db.Model):
     user = db.relationship("User")
 
 
+class BookingBlock(db.Model):
+    __table_args__ = (db.CheckConstraint("starts_at < ends_at", name="ck_block_range"),
+                      db.Index("ix_block_visit", "cafe_id", "starts_at", "ends_at"))
+    id = db.Column(db.Integer, primary_key=True)
+    cafe_id = db.Column(db.Integer, db.ForeignKey("cafe.id", ondelete="CASCADE"), nullable=False)
+    starts_at = db.Column(db.DateTime, nullable=False)
+    ends_at = db.Column(db.DateTime, nullable=False)
+    reason = db.Column(db.String(120))
+
+
 class CafeTable(db.Model):
+    label = db.Column(db.String(60))
+    active = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
     __table_args__ = (db.CheckConstraint("number > 0 AND seats > 0", name="ck_cafe_table_size"),
                       {"mysql_engine": "InnoDB"})
     cafe_id = db.Column(db.Integer, db.ForeignKey("cafe.id", ondelete="CASCADE"), primary_key=True)
@@ -353,6 +379,13 @@ class Booking(db.Model):
 
     party_size = db.Column(db.Integer, nullable=False, default=2)
     note = db.Column(db.String(500), nullable=True)
+    visit_review = db.relationship("Review", uselist=False, passive_deletes="all")
+    requested_start = db.Column(db.DateTime)
+
+    @property
+    def status_label(self):
+        return "Declined" if self.status == "rejected" else self.status.title()
+
     owner_note = db.Column(db.String(300), nullable=True)
     status = db.Column(db.String(20), nullable=False, default="pending", index=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow)
@@ -362,6 +395,7 @@ class Booking(db.Model):
 
 
 class Notification(db.Model):
+    reminder_booking_id = db.Column(db.Integer, db.ForeignKey("booking.id", ondelete="CASCADE"), unique=True)
     __table_args__ = (db.Index("ix_notification_user_read", "user_id", "read_at"),)
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True)

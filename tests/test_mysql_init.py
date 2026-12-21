@@ -51,7 +51,7 @@ class MySQLInitializationTests(unittest.TestCase):
 
     def assert_schema(self):
         self.assertEqual(self.query("SELECT version_num FROM alembic_version"),
-                         [("0014_booking_inventory",)])
+                         [("0016_student_setup",)])
         self.assertEqual(self.query("SELECT COUNT(*) FROM cafe WHERE booking_minutes IS NOT NULL"), [(0,)])
         for sql in ("SELECT COUNT(*) FROM cafe_table", "SELECT COUNT(*) FROM booking_minute"):
             self.assertEqual(self.query(sql), [(0,)])
@@ -87,6 +87,37 @@ class MySQLInitializationTests(unittest.TestCase):
         self.query("INSERT INTO cafe (name,approval_status,claim_status,verification_status,"
                    "is_active,created_at,updated_at) VALUES (%s,'approved','unclaimed',"
                    "'unverified',1,NOW(),NOW())", ("Existing fixture",))
+
+    def test_dining_upgrade_preserves_inventory(self):
+        self.prepare_legacy()
+        self.upgrade("0014_booking_inventory")
+        self.query("UPDATE cafe SET booking_minutes=1 WHERE id=1")
+        self.query("INSERT INTO cafe_table (cafe_id,number,seats) VALUES (1,1,3)")
+        self.query("INSERT INTO user (username,email,role,password_hash,created_at) "
+                   "VALUES ('Guest','fixture@example.test','student',%s,NOW())", (secrets.token_hex(32),))
+        self.query("INSERT INTO booking (cafe_id,user_id,booking_date,booking_time,party_size,"
+                   "status,created_at,updated_at,table_number,duration_minutes) "
+                   "VALUES (1,1,'2030-03-05','12:00',2,'confirmed',NOW(),NOW(),1,1)")
+        self.query("INSERT INTO booking_minute (cafe_id,table_number,starts_at,booking_id) "
+                   "VALUES (1,1,'2030-03-05 12:00:00',1)")
+        self.query("INSERT INTO review (user_id,cafe_id,rating,body,status,created_at) "
+                   "VALUES (1,1,4,'Earlier review','approved',NOW())")
+        self.upgrade()
+        self.assertEqual(self.query("SELECT number,seats,active,label FROM cafe_table"), [(1,3,1,None)])
+        self.assertEqual(self.query("SELECT booking_id,table_number FROM booking_minute"), [(1,1)])
+        self.assertEqual(self.query("SELECT status,requested_start FROM booking"), [("confirmed",None)])
+        self.assertEqual(self.query("SELECT body,booking_id FROM review"), [("Earlier review",None)])
+        self.assertEqual(self.query("SELECT booking_from,booking_until FROM cafe"), [(None,None)])
+
+    def test_existing_students_keep_optional_setup(self):
+        self.prepare_legacy()
+        self.upgrade("0015_dining")
+        self.query("INSERT INTO user (username,email,role,password_hash,created_at) "
+                   "VALUES ('Guest','legacy@example.test','student',%s,NOW())", (secrets.token_hex(32),))
+        self.query("INSERT INTO student_profile (user_id,step,gender) VALUES (1,2,'Non-binary')")
+        self.upgrade()
+        self.assertEqual(self.query("SELECT step,gender,guided_onboarding FROM student_profile"),
+                         [(2, "Non-binary", 0)])
 
     def test_upgrade_from_0005(self):
         self.prepare_legacy()

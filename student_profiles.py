@@ -10,6 +10,7 @@ from PIL import Image, ImageOps
 from models import StudentProfile, User, db
 
 
+GENDER_ICONS = {"Male": "mars", "Female": "venus", "Prefer not to say": "lock"}
 GENDERS = ("Woman", "Man", "Non-binary", "Another gender", "Prefer not to say")
 AGES = ("Under 18", "18–24", "25–34", "35–44", "45+", "Prefer not to say")
 QUESTIONS = (
@@ -28,7 +29,17 @@ PHOTO_LIMIT = 2 * 1024 * 1024
 
 
 class InputError(ValueError):
-    pass
+    def __init__(self, message, group=None):
+        super().__init__(message)
+        self.group = group
+
+
+def required_step(user):
+    """Only new registrations opt in. The last step is always optional."""
+    if user and user.role == "student":
+        return db.session.scalar(db.select(StudentProfile.step).where(
+            StudentProfile.user_id == user.id, StudentProfile.guided_onboarding.is_(True),
+            StudentProfile.step.between(1, 4)))
 
 
 def _record(user, *, writing=False):
@@ -49,9 +60,17 @@ def _choices(values, saved, kind):
 
 def _context(profile, filters, step=None):
     values = filters() if step in (None, 4) else {"category": [], "vibe": []}
-    return dict(prefs=profile, genders=GENDERS, ages=AGES, presets=PRESETS,
-                categories=_choices(values, profile.cuisines, "category"),
-                vibes=_choices(values, profile.vibes, "vibe"),
+    categories = _choices(values, profile.cuisines, "category")
+    vibes = _choices(values, profile.vibes, "vibe")
+    guided = profile.guided_onboarding
+    if guided and step in (None, 4):
+        # Keep setup possible on a sparse directory with Brewdar's existing tags.
+        if not categories or not vibes or len(categories) + len(vibes) < 3:
+            categories = _choices({"category": ["Coffee", "Bakery"]}, categories, "category")
+            vibes = _choices({"vibe": ["Coffee & conversation", "Sweet treats"]}, vibes, "vibe")
+    return dict(prefs=profile, genders=tuple(GENDER_ICONS) if guided else GENDERS,
+                gender_icons=GENDER_ICONS, ages=AGES, presets=PRESETS,
+                categories=categories, vibes=vibes, guided=guided,
                 step=step, questions=QUESTIONS)
 
 
@@ -62,8 +81,10 @@ def _single(field):
     return values[0] if values else ""
 
 
-def _choice(field, options):
+def _choice(field, options, required=False):
     value = _single(field)
+    if required and value not in options:
+        raise InputError("Choose one option to continue. You can select Prefer not to say.")
     if value and value not in options:
         raise InputError("Choose a listed option or leave the question unanswered.")
     return value or None
@@ -72,23 +93,25 @@ def _choice(field, options):
 def _multiple(field, options):
     values = request.form.getlist(field)
     if len(values) > len(options) or not set(values).issubset(options):
-        raise InputError("Choose cuisines and vibes from the list and try again.")
+        raise InputError("Choose cuisines and vibes from the list and try again.", "tastes")
     return list(dict.fromkeys(values))
 
 
 def _answers(context, step=None):
     data = {}
+    guided = context["guided"]
+    required = guided and step is not None
     if step in (None, 1):
-        data["gender"] = _choice("gender", GENDERS)
+        data["gender"] = _choice("gender", context["genders"], required)
     if step in (None, 2):
-        data["age_group"] = _choice("age_group", AGES)
+        data["age_group"] = _choice("age_group", AGES, required)
     if step in (None, 3):
         low, high = _single("budget_min"), _single("budget_max")
-        if low or high:
+        if low or high or required:
             if not all(re.fullmatch("[0-9]{1,6}", n) for n in (low, high)):
-                raise InputError("Enter both amounts in whole rupees from ₹0 to ₹9,99,999, or leave both blank.")
+                raise InputError("Enter both amounts in whole rupees from ₹0 to ₹9,99,999.", "budget")
             if int(low) > int(high):
-                raise InputError("The minimum budget can’t be higher than the maximum. Check both amounts.")
+                raise InputError("The minimum budget can’t be higher than the maximum. Check both amounts.", "budget")
             low, high = int(low), int(high)
         else:
             low = high = None
@@ -96,6 +119,11 @@ def _answers(context, step=None):
     if step in (None, 4):
         data.update(cuisines=_multiple("category", context["categories"]),
                     vibes=_multiple("vibe", context["vibes"]))
+        if guided:
+            cuisines, vibes = data["cuisines"], data["vibes"]
+            if (not cuisines or not vibes or len(cuisines) + len(vibes) != 3
+                    or len(request.form.getlist("category")) + len(request.form.getlist("vibe")) != 3):
+                raise InputError("Choose exactly three preferences, including at least one cuisine and one vibe.", "tastes")
     return data
 
 
@@ -148,9 +176,9 @@ def photo_response(user, filename):
     return response
 
 
-def render_profile(user, filters):
+def render_profile(user, filters, name_error=None):
     profile = _record(user) or StudentProfile(user_id=user.id)
-    return render_template("profile.html", user=user, **_context(profile, filters))
+    return render_template("profile.html", user=user, name_error=name_error, **_context(profile, filters))
 
 
 def _save(profile, changes):
@@ -174,8 +202,8 @@ def edit(user, section, filters):
             changes = {"photo": None, "photo_name": None}
             message = "Profile photo removed."
     except InputError as exc:
-        flash(str(exc), "danger")
-        return render_template("profile.html", user=user, retry=section, **context), 400
+        return render_template("profile.html", user=user, retry=section, field_error=str(exc),
+                               error_group=exc.group or section, **context), 400
     _save(profile, changes)
     flash(message, "success")
     return redirect(url_for("profile"))
@@ -188,22 +216,25 @@ def question(user, step, filters):
     profile = _record(user, writing=writing)
     if not profile or not profile.step:
         return redirect(url_for("home"))
-    if step != profile.step:
+    # A guided student may revisit answers, never jump over a missing one.
+    if step > profile.step or (not profile.guided_onboarding and step != profile.step):
         return redirect(url_for("student_onboarding", step=profile.step))
     context = _context(profile, filters, step)
     if not writing:
         return render_template("onboarding.html", user=user, **context)
     try:
         action = _single("action")
-        if action == "skip":
+        if action == "skip" and (step == 5 or not profile.guided_onboarding):
             _save(profile, {"step": None})
             flash("You can edit your answers in Profile at any time.", "info")
             return redirect(url_for("home"))
         if action == "back" and step > 1:
+            if profile.guided_onboarding:
+                return redirect(url_for("student_onboarding", step=step - 1))
             changes = {"step": step - 1}
         elif action == "next" and step < 5:
             changes = _answers(context, step)
-            changes["step"] = step + 1
+            changes["step"] = max(step + 1, profile.step)
         elif action == "finish" and step == 5:
             changes = _photo(required=False)
             changes["step"] = None
@@ -216,4 +247,5 @@ def question(user, step, filters):
     if not profile.step:
         flash("Your profile is ready. You can change your answers in Profile.", "success")
         return redirect(url_for("home"))
-    return redirect(url_for("student_onboarding", step=profile.step))
+    next_step = step + 1 if action == "next" else profile.step
+    return redirect(url_for("student_onboarding", step=next_step))

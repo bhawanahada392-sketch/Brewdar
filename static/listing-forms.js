@@ -1,3 +1,11 @@
+// Hide the old availability result as soon as the customer edits the visit.
+const visitForm = document.querySelector('.visit-booking-form');
+visitForm?.addEventListener('input', (event) => {
+  if (!['date', 'time', 'party_size'].includes(event.target.name)) return;
+  const result = document.querySelector('[data-visit-summary] [data-checked-visit]');
+  if (result) result.textContent = 'Visit changed. The cafe will check the new time.';
+});
+
 // Let the existing confirmation dialog handle the first submit.
 document.addEventListener('submit', (event) => {
   const form = event.target;

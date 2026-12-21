@@ -12,7 +12,7 @@
 {% macro budget() %}
   <fieldset>
     <legend class="h6">Usual cafe budget per person (INR)</legend>
-    <p class="small" id="budget-help">Choose a range or enter your own. You can leave both amounts blank.</p>
+    <p class="small" id="budget-help">Choose a range or enter your own.{% if step and guided %} Both amounts are required.{% else %} You can leave both amounts blank.{% endif %}</p>
     <div class="d-flex flex-wrap gap-2 mb-3" data-presets hidden>
       {% for low, high in presets %}
         <button type="button" class="btn btn-sm btn-outline-coffee" data-low="{{ low }}" data-high="{{ high }}">₹{{ low }}–₹{{ high }}</button>
@@ -23,7 +23,7 @@
         <div class="col-6">
           <label for="pref-{{ field }}">{{ label }} (₹)</label>
           <input class="form-control" id="pref-{{ field }}" type="number" name="{{ field }}"
-                 min="0" max="999999" step="1" inputmode="numeric" aria-describedby="budget-help"
+                 min="0" max="999999" step="1" inputmode="numeric" aria-describedby="budget-help"{% if step and guided %} required{% endif %}
                  value="{{ request.form.get(field, '') if retry == 'preferences' else (saved if saved is not none else '') }}">
         </div>
       {% endfor %}
@@ -33,7 +33,17 @@
 {% endmacro %}
 
 {% macro tastes() %}
-  <p class="small">Choose as many cuisines and vibes as you like, or leave them blank.</p>
+  {% if guided %}
+    <p id="taste-rule">Select exactly three options, with at least one cuisine and one vibe.</p>
+    <div class="taste-progress mb-3" role="status" aria-atomic="true">
+      {% set cuisines = request.form.getlist('category') if retry == 'preferences' else prefs.cuisines or [] %}
+      {% set moods = request.form.getlist('vibe') if retry == 'preferences' else prefs.vibes or [] %}
+      <strong data-taste-count>{{ cuisines|length + moods|length }} of 3 selected</strong>
+      <span data-taste-help></span>
+    </div>
+  {% else %}
+    <p class="small">Choose as many cuisines and vibes as you like, or leave them blank.</p>
+  {% endif %}
   <div class="row g-3">
     {% for field, label, options, saved in [('category','Cuisine',categories,prefs.cuisines), ('vibe','Vibe',vibes,prefs.vibes)] %}
       {% set selected = request.form.getlist(field) if retry == 'preferences' else (saved or []) %}
@@ -58,7 +68,8 @@
   <div class="d-flex flex-wrap align-items-center gap-3 mb-3" data-avatar>
     {% if prefs.photo_name %}
       <img class="rounded-circle" width="88" height="88" src="{{ url_for('student_photo', filename=prefs.photo_name) }}"
-           alt="Current profile photo" data-original>
+           alt="Current profile photo" data-original data-avatar-image>
+      <span class="customer-avatar" data-avatar-fallback hidden role="img" aria-label="Default avatar">{{ user.username[:1]|upper }}</span>
     {% else %}
       <span class="customer-avatar" data-original aria-label="Default avatar" role="img">{{ user.username[:1]|upper }}</span>
     {% endif %}

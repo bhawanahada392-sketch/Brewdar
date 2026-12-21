@@ -24,9 +24,10 @@ from auth import (OWNER_SECTIONS, authenticate, configure_auth, current_user, is
                   landing, managed_cafes, revoke_current, safe_next, start_session, valid_email)
 from werkzeug.utils import secure_filename
 import student_profiles as profiles
-from models import StudentProfile, ListingChange, ListingImage
+from models import StudentProfile, ListingChange, ListingImage, clean_price_range
 import listing_review as listings
 import booking_inventory as inventory
+import booking_settings
 from models import (db, User, Cafe, CafeClaim, CafePhoto, MenuCategory, MenuItem, Favourite,
                     Offer, Event, Review, Notification, Booking, CafeView, ActivityLog,
                     MenuImport, MenuImportItem, ContactMessage, CafePhotoCandidate, utcnow)
@@ -61,6 +62,7 @@ app.config.update(SECRET_KEY=configured_secret or secrets.token_urlsafe(48),
                   MAX_CONTENT_LENGTH=8 * 1024 * 1024)
 db.init_app(app)
 app.cli.add_command(inventory.configure_booking)
+app.cli.add_command(inventory.reminders)
 configure_auth(app, runtime_environment == "production")
 migrate = Migrate(app, db, directory=os.path.join(BASE_DIR, "migrations", "alembic"))
 os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
@@ -100,14 +102,19 @@ def private_responses(response):
 
 @app.template_test("current_or_undated")
 def current_or_undated(day):
-    return day is None or day >= date.today()
+    return day is None or day >= inventory.now().date()
 
 
 @app.context_processor
 def inject_user():
-    return {"listing_fields": listings.FIELDS, "current_user": current_user(), "cafe_photo_src": cafe_photo_src, "cafe_cover": cafe_cover,
+    user = current_user()
+    student = user and user.role == "student"
+    return {"listing_fields": listings.FIELDS, "current_user": user,
+            "avatar_name": db.session.scalar(db.select(StudentProfile.photo_name).where(
+                StudentProfile.user_id == user.id)) if student and request.endpoint != "student_photo" else None,
+            "saved_ids": saved_cafe_ids(user.id) if student else set(), "cafe_photo_src": cafe_photo_src, "cafe_cover": cafe_cover,
             "cafe_facilities": cafe_facilities,
-            "owner_section": request.view_args.get("section", "overview") if request.view_args and current_user() and current_user().role == "owner" else "overview",
+            "owner_section": request.view_args.get("section", "overview") if request.view_args and user and user.role == "owner" else "overview",
             "cafe_form_csrf_token": issue_cafe_form_csrf_token,
             "csrf_field": csrf_field,
             "unread_notifications_count": unread_notifications_count}
@@ -165,6 +172,15 @@ def enforce_access():
         submitted = request.form.get("csrf_token", "") or request.headers.get("X-CSRFToken", "")
         if not expected or not submitted.isascii() or not hmac.compare_digest(expected, submitted):
             abort(400, description="The form expired or its security token is missing. Reload and try again.")
+
+    # Check after role and CSRF validation, including deep links and student writes.
+    if view and request.endpoint not in {
+        "static", "logout", "student_onboarding", "student_photo", "listing_image",
+        "login", "register", "admin_login", "forgot_password", "reset_password",
+    } and not request.path.startswith("/api/"):
+        step = profiles.required_step(current_user())
+        if step:
+            return redirect(url_for("student_onboarding", step=step), code=303)
 
 
 def visible_cafes():
@@ -359,21 +375,45 @@ def cafe_cover(cafe):
 
 
 def opening_time_bounds(hours_text):
-    """Extract simple clock ranges; return empty when the café's format is unknown."""
+    """Trust explicit daily ranges only. Never flatten named weekdays into every day."""
     bounds = []
-    pattern = re.compile(r"(?i)(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|–|to)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?")
-    def minutes(hour, minute, meridiem):
-        hour, minute = int(hour), int(minute or 0)
-        if meridiem:
-            hour = hour % 12 + (12 if meridiem.lower() == "pm" else 0)
-        return hour * 60 + minute
-    for match in pattern.finditer(hours_text or ""):
-        start_hour, start_min, start_ampm, end_hour, end_min, end_ampm = match.groups()
-        end_ampm = end_ampm or start_ampm
-        if start_ampm and not end_ampm:
-            end_ampm = start_ampm
-        bounds.append((minutes(start_hour, start_min, start_ampm), minutes(end_hour, end_min, end_ampm)))
+    for part in re.split(r"[,;]", hours_text or ""):
+        match = re.fullmatch(r"\s*(?:daily\s+)?(\d{1,2})(?::(\d\d))?\s*(am|pm)?\s*(?:-|–|to)\s*"
+                             r"(\d{1,2})(?::(\d\d))?\s*(am|pm)?\s*", part, re.I)
+        if not match:
+            return []
+        a, b, am, x, y, pm = match.groups()
+        if bool(am) != bool(pm) or (not am and (b is None or y is None)):
+            return []
+        pair = []
+        for h, m, suffix in [(int(a), int(b or 0), am), (int(x), int(y or 0), pm)]:
+            if m > 59 or (not suffix and h > 23) or (suffix and not 1 <= h <= 12):
+                return []
+            if suffix:
+                h = h % 12 + (12 if suffix.lower() == "pm" else 0)
+            pair.append(60*h + m)
+        if pair[0] == pair[1]:
+            return []
+        bounds.append(tuple(pair))
     return bounds
+
+
+def visit_context(cafes):
+    error = None
+    try:
+        visit = inventory.visit_input(request.args)
+    except ValueError as exc:
+        visit, error = None, str(exc)
+    fields = dict(date=visit[0].date().isoformat(), time=visit[0].strftime("%H:%M"),
+                  party_size=str(visit[1])) if visit else {}
+    locality = request.args.get("city", request.args.get("locality", "")).strip()
+    selection = dict(fields)
+    if locality:
+        selection["city"] = locality
+    availability = inventory.availability(cafes, visit, opening_time_bounds)
+    return dict(visit_args=fields, visit_error=error, visit_selection=selection,
+                today_iso=inventory.now().date().isoformat(), availability=availability)
+
 
 
 def text_tokens(value):
@@ -505,10 +545,10 @@ def home():
     cafes = visible_cafes().order_by(Cafe.rating.is_(None).asc(), Cafe.rating.desc(), Cafe.name.asc()).limit(8).all()
     vibe_options = sorted({token for cafe in visible_cafes().all() for token in cafe_vibes(cafe)}, key=str.casefold)
     offers = Offer.query.join(Cafe).filter(Cafe.approval_status == "approved", Cafe.is_active.is_(True),
-                                            Offer.approval_status == "approved", or_(Offer.valid_until.is_(None), Offer.valid_until >= date.today())).order_by(Offer.valid_until.asc()).limit(2).all()
+                                            Offer.approval_status == "approved", or_(Offer.valid_until.is_(None), Offer.valid_until >= inventory.now().date())).order_by(Offer.valid_until.asc()).limit(2).all()
     events = Event.query.join(Cafe).filter(Cafe.approval_status == "approved", Cafe.is_active.is_(True),
                                            Event.approval_status == "approved",
-                                           or_(Event.event_date.is_(None), Event.event_date >= date.today()))\
+                                           Event.event_date >= inventory.now().date())\
                         .order_by(Event.event_date.asc()).limit(3).all()
     return render_template("home.html", cafes=cafes, offers=offers, events=events, vibe_options=vibe_options)
 
@@ -532,7 +572,8 @@ def cafes():
     requested_vibe = selected_tokens("vibe")
     requested_cuisine = selected_tokens("category", "cuisine")
     requested_facilities = selected_tokens("facility", "feature", "features")
-    rows = visible_cafes().options(selectinload(Cafe.sources)).all()
+    rows = visible_cafes().options(selectinload(Cafe.sources), selectinload(Cafe.booking_tables),
+        selectinload(Cafe.booking_blocks), selectinload(Cafe.offers), selectinload(Cafe.events)).all()
     filter_values = cafe_filter_values(rows)
     candidates = rows
     if search:
@@ -540,14 +581,16 @@ def cafes():
         candidates = [c for c in candidates if needle in " ".join((c.name or "", c.locality or "", c.address or "")).casefold()]
     if locality:
         wanted = locality.casefold()
-        candidates = [c for c in candidates if (c.locality or "").casefold() == wanted]
+        candidates = [c for c in candidates if (c.locality or "").strip().casefold() == wanted]
     if requested_vibe:
         candidates = [c for c in candidates if requested_vibe & {v.casefold() for v in cafe_vibes(c)}]
     if requested_cuisine:
         candidates = [c for c in candidates if requested_cuisine & text_tokens(c.cuisine)]
     if price_range:
-        wanted = price_range.casefold()
-        candidates = [c for c in candidates if wanted in {(c.price_range or "").casefold(), (c.budget_range or "").casefold()}]
+        wanted = clean_price_range(price_range)
+        if wanted:
+            candidates = [c for c in candidates if wanted.casefold() ==
+                          (c.display_price_range or "").casefold()]
     if requested_facilities:
         candidates = [c for c in candidates if requested_facilities <= {v.casefold() for v in cafe_facilities(c)}]
     excluded_unknown_budget = max_cost is not None
@@ -583,20 +626,33 @@ def cafes():
     else:
         sort = "rating"
         candidates.sort(key=lambda c: (c.rating is None, -(c.rating or 0), c.name.casefold(), c.id))
+    visit = visit_context(candidates)
+    # Stable partition keeps the requested sort within each availability group.
+    available = visit["availability"]
+    if available:
+        candidates.sort(key=lambda cafe: available[cafe.id] != inventory.CAN_REQUEST)
+    counts = {status: list(available.values()).count(status)
+              for status in (inventory.CAN_REQUEST, inventory.NO_TABLE, inventory.UNKNOWN)}
+    filter_keys = ("q", "city", "locality", "nearby", "price_range", "max_cost", "budget",
+                   "rating", "sort", "category", "cuisine", "vibe", "facility", "feature", "features")
+    clear_visit = {key: request.args.getlist(key) for key in filter_keys if key in request.args}
     return render_template("cafes.html", cafes=candidates, filter_values=filter_values,
+        locality=locality, visit_counts=counts, clear_visit=clear_visit,
+        can_request=inventory.CAN_REQUEST, no_table=inventory.NO_TABLE, unknown=inventory.UNKNOWN,
         selected_vibes=requested_vibe, selected_categories=requested_cuisine,
         selected_facilities=requested_facilities, excluded_unknown_budget=excluded_unknown_budget,
-        match_reasons=match_reasons, today=date.today(), sort=sort)
+        match_reasons=match_reasons, today=inventory.now().date(), sort=sort, **visit)
 
 
 def cafe_filter_values(rows=None):
     rows = rows if rows is not None else visible_cafes().options(selectinload(Cafe.sources)).all()
     def distinct(attr):
         return sorted({token.strip() for cafe in rows for token in re.split(r"[,;]", getattr(cafe, attr) or "") if token.strip()}, key=str.casefold)
-    return {"city": distinct("locality"), "category": distinct("cuisine"),
+    return {"city": sorted({c.locality.strip() for c in rows if c.locality and c.locality.strip()}, key=str.casefold),
+            "category": distinct("cuisine"),
             "vibe": sorted({token for cafe in rows for token in cafe_vibes(cafe)}, key=str.casefold),
             "facility": sorted({token for cafe in rows for token in cafe_facilities(cafe)}, key=str.casefold),
-            "price_range": sorted({value.strip() for c in rows for value in (c.price_range, c.budget_range) if value and value.strip()}, key=str.casefold)}
+            "price_range": sorted({c.display_price_range for c in rows if c.display_price_range}, key=str.casefold)}
 
 
 def serialize_menu_item(item):
@@ -711,8 +767,12 @@ def cafe_detail(cafe_id):
         rating = request.form.get("rating", type=int)
         if user.role != "student":
             abort(403)
+        if "booking_id" in request.form:
+            abort(400)
+        if len(request.form.get("body", "")) > 2000:
+            abort(400)
         if rating and 1 <= rating <= 5:
-            existing = Review.query.filter_by(cafe_id=cafe.id, user_id=user.id).first()
+            existing = Review.query.filter_by(cafe_id=cafe.id, user_id=user.id, booking_id=None).first()
             if existing:
                 flash("You have already reviewed this cafe.", "warning")
                 return redirect(url_for("cafe_detail", cafe_id=cafe.id))
@@ -725,7 +785,34 @@ def cafe_detail(cafe_id):
         return redirect(url_for("cafe_detail", cafe_id=cafe.id))
     db.session.add(CafeView(cafe_id=cafe.id, viewer_id=current_user().id if current_user() else None))
     db.session.commit()
-    return render_template("cafe_detail.html", cafe=cafe, today_iso=inventory.now().date().isoformat())
+    context = visit_context([cafe])
+    return render_template("cafe_detail.html", cafe=cafe, form_values=context["visit_args"] or None, **context)
+
+
+@app.post("/booking/<int:booking_id>/review")
+@login_required("student")
+def visit_review(booking_id):
+    cafe, booking = inventory.lock_booking(booking_id)
+    if booking.user_id != current_user().id:
+        abort(403)
+    if (booking.status != "completed" or (booking.ends_at or booking.starts_at) > inventory.now()
+            or not cafe.is_active or cafe.approval_status != "approved"):
+        abort(403)
+    rating = request.form.get("rating", type=int)
+    body = request.form.get("body", "").strip()
+    if rating not in range(1, 6) or len(body) > 2000:
+        flash("Choose 1 to 5 stars and use up to 2,000 characters.", "warning")
+        return redirect(url_for("bookings"))
+    if db.session.scalar(db.select(Review.id).filter_by(booking_id=booking.id).with_for_update()):
+        flash("You already reviewed this visit.", "warning")
+        return redirect(url_for("bookings"))
+    db.session.add(Review(booking_id=booking.id, user_id=booking.user_id, cafe_id=cafe.id,
+                          rating=rating, body=body, status="pending"))
+    notify_admins("review", "Verified visit review", f"Review for {cafe.name} awaits moderation.",
+                  url_for("admin_moderation"))
+    db.session.commit()
+    flash("Thanks! Your verified visit review is awaiting moderation.", "success")
+    return redirect(url_for("bookings"))
 
 
 @app.post("/cafe/<int:cafe_id>/booking")
@@ -735,41 +822,74 @@ def create_booking(cafe_id):
     if not cafe or not cafe.is_active or cafe.approval_status != "approved":
         abort(404)
     values = {"date": request.form.get("date", ""), "time": request.form.get("time", ""), "party_size": request.form.get("party_size", "2"), "note": request.form.get("note", "")}
-    def invalid():
-        return render_template("cafe_detail.html", cafe=cafe, today_iso=inventory.now().date().isoformat(), form_values=values)
+    def invalid(message):
+        return render_template("cafe_detail.html", cafe=cafe, today_iso=inventory.now().date().isoformat(),
+                               form_values=values, booking_error=message)
     try:
-        booking_date = date.fromisoformat(request.form.get("date", ""))
-        if not re.fullmatch(r"[0-9]{2}:[0-9]{2}", values["time"]):
-            raise ValueError
-        booking_time = time.fromisoformat(values["time"])
+        start = inventory.parse_wall_time(values["date"] + "T" + values["time"])
+        booking_date, booking_time = start.date(), start.time()
         party_size = int(request.form.get("party_size", "2"))
     except (TypeError, ValueError):
-        flash("Choose a valid booking date, time, and group size.", "danger")
-        return invalid()
-    start = datetime.combine(booking_date, booking_time)
+        return invalid("Choose a valid booking date, time, and group size.")
     if start <= inventory.now() or not 1 <= party_size <= 20 or booking_date == date.max:
-        flash("Choose a future date and time, and a group size from 1 to 20.", "danger")
-        return invalid()
+        return invalid("Choose a future date and time, and a group size from 1 to 20.")
     hours = opening_time_bounds(cafe.display_hours)
-    if not inventory.within_hours(start, cafe.booking_minutes, hours):
-        flash("Choose a visit within the cafe's listed opening hours.", "danger")
-        return invalid()
+    if not inventory.fits_hours(cafe, start, hours) or inventory.blocked(cafe, start, lock=True):
+        return invalid("Choose a visit within the cafe's bookable hours and outside closures.")
     duplicate = (Booking.query.filter_by(cafe_id=cafe.id, user_id=current_user().id,
                                          booking_date=booking_date, booking_time=booking_time)
                  .filter(Booking.status.in_(["pending", "confirmed"])).with_for_update().first())
     if duplicate:
-        flash("You already have a pending or confirmed request for this date and time.", "danger")
-        return invalid()
+        return invalid("You already have a pending or confirmed request for this date and time.")
     booking = Booking(cafe_id=cafe.id, user_id=current_user().id, booking_date=booking_date,
                       booking_time=booking_time, party_size=party_size,
                       note=request.form.get("note", "").strip()[:500])
     db.session.add(booking)
     if cafe.owner_id and cafe.claim_status == "claimed" and cafe.verification_status == "verified":
-        notify_user(cafe.owner_id, "booking", "New booking request", f"A booking request was made for {cafe.name}.", url_for("owner_workspace", section="bookings"))
+        notify_user(cafe.owner_id, "booking", "New booking request", f"A booking request was made for {cafe.name}.", url_for("owner_workspace", section="bookings", cafe_id=cafe.id))
     else:
         notify_admins("booking", "Booking request awaiting cafe ownership", f"A booking request for {cafe.name} is pending until the listing has a verified owner.", url_for("admin_cafes"))
     db.session.commit()
     flash("Your booking request has been sent.", "success")
+    return redirect(url_for("bookings"))
+
+
+def duplicate_visit(booking, start):
+    return db.session.scalar(db.select(Booking.id).filter_by(
+        cafe_id=booking.cafe_id, user_id=booking.user_id, booking_date=start.date(), booking_time=start.time()
+    ).where(Booking.id != booking.id, Booking.status.in_(["pending", "confirmed"])).limit(1).with_for_update())
+
+
+@app.post("/booking/<int:booking_id>/reschedule")
+@login_required("student")
+def reschedule_booking(booking_id):
+    cafe, booking = inventory.lock_booking(booking_id)
+    if booking.user_id != current_user().id:
+        abort(403)
+    if (booking.status != "confirmed" or booking.starts_at <= inventory.now()
+            or booking.requested_start or not booking.table_number or not booking.duration_minutes
+            or not cafe.is_active or cafe.approval_status != "approved" or not cafe.owner_id
+            or cafe.verification_status != "verified" or cafe.claim_status != "claimed"):
+        abort(409)
+    try:
+        day, clock = request.form.get("date", ""), request.form.get("time", "")
+        if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d", day+"T"+clock):
+            raise ValueError
+        start = datetime.fromisoformat(day+"T"+clock)
+        if (start.date() == date.max or start <= inventory.now() or start == booking.starts_at
+                or duplicate_visit(booking, start)
+                or not inventory.fits_hours(cafe, start, opening_time_bounds(cafe.display_hours))
+                or inventory.blocked(cafe, start, lock=True)):
+            raise ValueError
+    except ValueError:
+        flash("Choose a different future visit within bookable hours. Your confirmation is unchanged.", "warning")
+        return redirect(url_for("bookings"))
+    booking.requested_start = start
+    notify_user(cafe.owner_id, "booking", "Time change requested",
+                f"{cafe.name} · Requested {start:%d %b %Y, %H:%M} IST",
+                url_for("owner_workspace", section="bookings", cafe_id=cafe.id, tab="upcoming"))
+    db.session.commit()
+    flash("Time change requested. Your original table stays confirmed until approval.", "success")
     return redirect(url_for("bookings"))
 
 
@@ -779,26 +899,42 @@ def owner_booking_action(booking_id, action):
     try:
         cafe, booking = inventory.lock_booking(booking_id)
         owns(cafe)
-        target = url_for("owner_workspace", section="bookings", cafe_id=cafe.id)
+        moving = action in {"approve-time", "decline-time"}
+        target = url_for("owner_workspace", section="bookings", cafe_id=cafe.id,
+                         tab="upcoming" if moving else None)
         if booking.status == "pending" and action in {"confirm", "reject"}:
             if action == "confirm":
                 inventory.allocate(cafe, booking, opening_time_bounds(cafe.display_hours))
             booking.owner_note = request.form.get("owner_note", "").strip()[:300] or None
             booking.status = "confirmed" if action == "confirm" else "rejected"
+        elif booking.status == "confirmed" and moving and booking.requested_start:
+            start = booking.requested_start
+            if request.form.get("expected") != start.isoformat():
+                abort(409)
+            if action == "approve-time":
+                if booking.starts_at <= inventory.now() or duplicate_visit(booking, start):
+                    raise inventory.Unavailable("The original visit has started or the guest already has a request at that time.")
+                inventory.allocate(cafe, booking, opening_time_bounds(cafe.display_hours), move_to=start)
+                inventory.clear_reminder(booking)
+            booking.requested_start = None
         elif booking.status == "confirmed" and action == "complete":
             if inventory.now() < (booking.ends_at or booking.starts_at):
                 abort(400)
             inventory.release(booking)
+            inventory.clear_reminder(booking)
+            booking.requested_start = None
             booking.status = "completed"
         else:
             abort(400)
-        status = booking.status
-        notify_user(booking.user_id, "booking", f"Booking {status}",
-                    f"Your booking for {cafe.name} is {status}.", url_for("bookings"))
+        title = {"approve-time": "Time change approved", "decline-time": "Time change declined"}.get(
+            action, "Booking " + booking.status_label.lower())
+        notify_user(booking.user_id, "booking", title,
+                    f"{cafe.name} · {booking.status_label} · {booking.starts_at:%d %b %Y, %H:%M} IST",
+                    url_for("bookings"))
         db.session.commit()
     except inventory.Unavailable as exc:
         db.session.rollback()
-        flash(str(exc), "warning")
+        flash(str(exc) + (" The original slot is still confirmed." if moving else ""), "warning")
     except DBAPIError as exc:
         db.session.rollback()
         if getattr(exc.orig, "errno", None) not in {1062, 1205, 1213}:
@@ -807,7 +943,7 @@ def owner_booking_action(booking_id, action):
         return redirect(url_for("owner_workspace", section="bookings",
                                 cafe_id=get_or_404(Booking, booking_id).cafe_id))
     else:
-        flash(f"Booking {status}.", "success")
+        flash(title + ".", "success")
     return redirect(target)
 
 
@@ -840,11 +976,15 @@ def cancel_booking(booking_id):
         flash("This booking can no longer be cancelled here.", "warning")
         return redirect(url_for("bookings"))
     inventory.release(booking)
+    inventory.clear_reminder(booking)
+    booking.requested_start = None
     booking.status = "cancelled"
+    notify_user(booking.user_id, "booking", "Booking cancelled",
+                f"{cafe.name} · {booking.starts_at:%d %b %Y, %H:%M} IST", url_for("bookings"))
     if cafe.owner_id:
         notify_user(cafe.owner_id, "booking", "Booking cancelled",
                     f"A booking request for {cafe.name} was cancelled.",
-                    url_for("owner_workspace", section="bookings", cafe_id=cafe.id))
+                    url_for("owner_workspace", section="bookings", cafe_id=cafe.id, tab="past"))
     db.session.commit()
     flash("Your booking was cancelled.", "success")
     return redirect(url_for("bookings"))
@@ -987,7 +1127,7 @@ def compare():
 def offers():
     records = Offer.query.join(Cafe).filter(Cafe.approval_status == "approved", Cafe.is_active.is_(True),
                                              Offer.approval_status == "approved",
-                                             or_(Offer.valid_until.is_(None), Offer.valid_until >= date.today()))\
+                                             or_(Offer.valid_until.is_(None), Offer.valid_until >= inventory.now().date()))\
                     .order_by(Offer.valid_until.asc()).all()
     return render_template("offers.html", offers=records)
 
@@ -996,9 +1136,15 @@ def offers():
 def events():
     records = Event.query.join(Cafe).filter(Cafe.approval_status == "approved", Cafe.is_active.is_(True),
                                              Event.approval_status == "approved",
-                                             or_(Event.event_date.is_(None), Event.event_date >= date.today()))\
+                                             Event.event_date >= inventory.now().date())\
                     .order_by(Event.event_date.asc()).all()
     return render_template("events.html", events=records)
+
+
+def saved_cafe_ids(user_id):
+    query = (visible_cafes().join(Favourite, Favourite.cafe_id == Cafe.id)
+             .filter(Favourite.user_id == user_id).with_entities(Cafe.id))
+    return {cafe_id for cafe_id, in query}
 
 
 @app.route("/favourites")
@@ -1013,14 +1159,22 @@ def favourites():
 def toggle_favourite(cafe_id):
     cafe = visible_cafes().filter_by(id=cafe_id).first_or_404()
     user = current_user()
-    fav = Favourite.query.filter_by(user_id=user.id, cafe_id=cafe.id).first()
-    if fav:
+    wants_json = request.accept_mimetypes.best == "application/json"
+    desired = request.form.get("saved")
+    if desired is not None and desired not in {"0", "1"}:
+        abort(400)
+    # Serialize this student's writes, including simultaneous requests from other tabs.
+    db.session.get(User, user.id, with_for_update=True)
+    fav = Favourite.query.filter_by(user_id=user.id, cafe_id=cafe.id).with_for_update().first()
+    save = desired == "1" if desired is not None else fav is None
+    if fav and not save:
         db.session.delete(fav)
-        flash(f"{cafe.name} removed from your favourites.", "info")
-    else:
+    elif not fav and save:
         db.session.add(Favourite(user_id=user.id, cafe_id=cafe.id))
-        flash(f"{cafe.name} saved to your favourites.", "success")
     db.session.commit()
+    if wants_json:
+        return jsonify(cafe_id=cafe_id, saved=save, count=len(saved_cafe_ids(user.id)))
+    flash("Cafe saved to favorites." if save else "Removed from favorites.", "success")
     origin = request.host_url.rstrip("/")
     previous = request.referrer or ""
     target = safe_next(previous[len(origin):]) if previous.startswith(origin + "/") else None
@@ -1034,6 +1188,8 @@ def login():
 
 @app.route("/register", methods=["GET", "POST"])
 def register():
+    student_entry = request.args.get("entry") == "student" and request.args.get("role") != "owner"
+    template = "student_register.html" if student_entry else "register.html"
     if request.method == "POST":
         username = request.form.get("username", "").strip()
         email = request.form.get("email", "").lower().strip()
@@ -1053,17 +1209,20 @@ def register():
             try:
                 db.session.flush()
                 if role == "student":
-                    db.session.add(StudentProfile(user_id=user.id, step=1))
-                start_session(user)
+                    db.session.add(StudentProfile(user_id=user.id, step=1, guided_onboarding=True))
+                    db.session.commit()
+                else:
+                    start_session(user)
             except IntegrityError:
                 db.session.rollback()
                 flash("That email is already in use.", "warning")
-                return render_template("register.html"), 409
+                return render_template(template, student_entry=student_entry), 409
             if role == "student":
-                return redirect(url_for("student_onboarding", step=1))
+                flash("Account created. Log in to continue.", "success")
+                return redirect(url_for("login", view="login", next=request.args.get("next")))
             flash("Your account is ready. Cafe submissions are reviewed by our team.", "success")
             return redirect(url_for("owner_onboarding"))
-    return render_template("register.html")
+    return render_template(template, student_entry=student_entry)
 
 
 @app.post("/logout")
@@ -1081,18 +1240,17 @@ def profile():
     if request.method == "POST":
         name = request.form.get("username", "").strip()
         if not 1 <= len(name) <= 80:
-            flash("Enter a display name of 1 to 80 characters.", "danger")
-            return profile_page(user), 400
+            return profile_page(user, name_error="Enter a display name of 1 to 80 characters."), 400
         user.username = name
         db.session.commit()
         flash("Profile updated.", "success")
     return profile_page(user)
 
 
-def profile_page(user):
+def profile_page(user, name_error=None):
     if user.role != "student":
-        return render_template("profile.html", user=user)
-    return profiles.render_profile(user, cafe_filter_values)
+        return render_template("profile.html", user=user, name_error=name_error)
+    return profiles.render_profile(user, cafe_filter_values, name_error=name_error)
 
 
 @app.route("/profile/onboarding/<int:step>", methods=["GET", "POST"])
@@ -1209,11 +1367,13 @@ def owner_workspace(section):
     if section == "information":
         return render_template("owner_cafe_form.html", cafe=cafe, cafes=manageable, selected_cafe=cafe)
     context = {"section": section, "cafes": cafes, "managed_cafes": manageable, "cafe": cafe}
+    if section == "booking-settings":
+        context["booking_now"] = inventory.now()
     if section == "bookings":
         rows = Booking.query.filter_by(cafe_id=cafe.id).order_by(Booking.booking_date, Booking.booking_time).all()
         stamp = inventory.now()
         context["booking_now"] = stamp
-        context["configured"] = bool(cafe.booking_minutes and cafe.booking_tables)
+        context["configured"] = bool(cafe.booking_minutes and any(t.active for t in cafe.booking_tables))
         tab = request.args.get("tab", "pending")
         if tab not in {"pending", "upcoming", "past"}:
             tab = "pending"
@@ -1238,6 +1398,31 @@ def owner_workspace(section):
         context["chart_values"] = [sum(view.viewed_at.date() == today - timedelta(days=offset) for view in views) for offset in range(6, -1, -1)]
         context["chart_bookings"] = [sum(row.created_at.date() == today - timedelta(days=offset) for row in booking_rows) for offset in range(6, -1, -1)]
     return render_template("owner_workspace.html", **context)
+
+
+@app.post("/owner/cafe/<int:cafe_id>/booking-settings")
+@login_required("owner")
+def save_booking_settings(cafe_id):
+    user = current_user()
+    cafe = inventory.lock_cafe(cafe_id)
+    if not cafe:
+        abort(404)
+    owns(cafe)
+    try:
+        booking_settings.update(cafe, request.form, user)
+        db.session.commit()
+    except ValueError as exc:
+        db.session.rollback()
+        errors = getattr(exc, "fields", {})
+        if not errors:
+            flash(str(exc), "warning")
+        conflicts = Booking.query.filter(Booking.id.in_(getattr(exc, "ids", [])),
+                                         Booking.cafe_id == cafe_id).all()
+        return render_template("owner_workspace.html", section="booking-settings", cafe=cafe,
+                               managed_cafes=managed_cafes(user).all(), booking_now=inventory.now(),
+                               conflicts=conflicts, field_errors=errors), 409 if conflicts else 400
+    flash("Booking settings saved.", "success")
+    return redirect(url_for("owner_workspace", section="booking-settings", cafe_id=cafe_id))
 
 
 @app.route("/owner/cafe/new", methods=["GET", "POST"])
@@ -1549,10 +1734,10 @@ def owner_event(cafe_id):
     title = request.form.get("title", "").strip()
     try:
         event_date = date.fromisoformat(date_text) if date_text else None
-        if not current_or_undated(event_date):
+        if not event_date or not current_or_undated(event_date):
             raise ValueError
     except ValueError:
-        flash("Choose today or a later date, or leave the date blank.", "danger")
+        flash("Choose today or a later date for this event.", "danger")
         return redirect(url_for("owner_workspace", section="events", cafe_id=cafe.id))
     if not 1 <= len(title) <= 140 or len(request.form.get("description", "")) > 1500:
         abort(400)
@@ -1665,6 +1850,11 @@ def admin_correction(change_id, action):
         if cafe_duplicate(new.get("name", cafe.name), new.get("address", cafe.address),
                           new.get("locality", cafe.locality), cafe.id):
             flash("This correction would duplicate another listing. Review the name and address.", "warning")
+            return redirect(url_for("admin_cafes"))
+        try:
+            booking_settings.protect_published_hours(cafe, new, opening_time_bounds)
+        except ValueError as exc:
+            flash(str(exc), "warning")
             return redirect(url_for("admin_cafes"))
         listings.apply_fields(cafe, new)
     listings.log(current_user(), action + "_correction", "cafe", cafe.id, correction_id=change.id,
@@ -1900,6 +2090,8 @@ def admin_cafe_form(cafe_id=None):
             values = cafe_form_values(cafe)
             if cafe_duplicate(values["name"], values["address"], values["locality"], cafe_id):
                 raise ValueError("A cafe with this name and location already exists.")
+            if cafe:
+                booking_settings.protect_published_hours(cafe, values, opening_time_bounds)
             for key, limit in (("info_source", 240), ("rating_source", 160), ("verification_source_url", 500)):
                 if key in request.form:
                     value = request.form[key].strip()

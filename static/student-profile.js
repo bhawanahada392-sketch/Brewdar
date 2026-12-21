@@ -20,19 +20,62 @@
     count();
   });
 
+  const single = root.querySelector('[data-single-choice]');
+  if (single) {
+    const next = single.form.querySelector('[value="next"]');
+    const update = () => { next.disabled = !single.querySelector(':checked'); };
+    single.addEventListener('change', update);
+    window.addEventListener('pageshow', update);
+    update();
+  }
+
+  const total = root.querySelector('[data-taste-count]');
+  if (total) {
+    const form = total.closest('form');
+    const choices = [...form.querySelectorAll('.facet-options input[type=checkbox]')];
+    const submit = form.querySelector('button[type=submit]:not([form])');
+    const help = form.querySelector('[data-taste-help]');
+    const update = () => {
+      const checked = choices.filter(item => item.checked);
+      const groups = new Set(checked.map(item => item.name));
+      total.textContent = checked.length + ' of 3 selected';
+      submit.disabled = checked.length !== 3 || groups.size !== 2;
+      if (checked.length > 3) help.textContent = 'Remove extra choices to continue.';
+      else if (checked.length === 3 && groups.size === 1) {
+        help.textContent = 'Replace one choice with a ' + (groups.has('vibe') ? 'cuisine.' : 'vibe.');
+      } else if (checked.length === 3) help.textContent = 'Deselect an option to change it.';
+      else if (groups.size === 1) help.textContent = groups.has('vibe') ? 'Add a cuisine.' : 'Add a vibe.';
+      else help.textContent = checked.length ? 'Choose one more.' : '';
+      choices.forEach(item => { item.disabled = !item.checked && checked.length >= 3; });
+    };
+    form.addEventListener('change', update);
+    window.addEventListener('pageshow', update);
+    update();
+  }
+
   const file = root.querySelector('#student-photo');
   if (file) {
     const preview = root.querySelector('[data-preview]');
-    const original = root.querySelector('[data-original]');
+    const original = () => root.querySelector('[data-original]');
     const clear = root.querySelector('[data-clear]');
     const feedback = root.querySelector('#photo-feedback');
     const reset = (message) => {
       if (preview.src) URL.revokeObjectURL(preview.src);
       preview.removeAttribute('src');
       preview.hidden = clear.hidden = true;
-      original.hidden = false;
+      original().hidden = false;
       feedback.textContent = message;
     };
+    // A file selection is a preview, separate from the name and preference forms.
+    if (file.form.id !== 'question') {
+      root.addEventListener('submit', event => {
+        if (!file.files.length || event.target === file.form) return;
+        event.preventDefault();
+        event.stopPropagation();
+        feedback.textContent = 'Upload or discard your selected photo before saving other changes.';
+        file.focus();
+      });
+    }
     clear.addEventListener('click', () => {
       file.value = '';
       reset('Selection discarded.');
@@ -51,7 +94,7 @@
       const url = URL.createObjectURL(selected);
       preview.onload = () => {
         if (preview.src !== url) return;
-        original.hidden = true;
+        original().hidden = true;
         preview.hidden = clear.hidden = false;
         feedback.textContent = file.form.id === 'question'
           ? 'Select Finish to use this photo.' : 'Preview only. Submit the photo to save it.';

@@ -1,0 +1,8 @@
+{% for category, message in get_flashed_messages(with_categories=true) %}
+  {% if category in ('success', 'info', 'message') %}
+    <span data-routine-notice hidden>{{ message }}</span>
+    <noscript><p role="status" class="alert alert-info">{{ message }}</p></noscript>
+  {% else %}
+    <div role="alert" class="alert alert-{{ category }}">{{ message }}</div>
+  {% endif %}
+{% endfor %}

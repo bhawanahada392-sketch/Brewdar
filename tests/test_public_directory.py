@@ -306,6 +306,23 @@ class BrewdarWorkflowTests(unittest.TestCase):
             self.assertEqual(Cafe.query.filter_by(name="Valid Cafe").count(), 1)
             self.assertIsNone(Cafe.query.filter_by(name="Valid Cafe").one().rating)
 
+    def test_favourite_json_is_private_idempotent_and_counts_visible_cafes(self):
+        url = f"/favourite/{self.public_id}"
+        headers = {"Accept": "application/json"}
+        self.login(self.student_id)
+        self.assertEqual(self.client.post(url, headers=headers).status_code, 400)
+        self.assertEqual(self.post(url, {"saved": "invalid"}, headers=headers).status_code, 400)
+        for state, count in [(True, 1), (True, 1), (False, 0), (False, 0)]:
+            result = self.post(url, {"saved": str(int(state))}, headers=headers)
+            self.assertEqual(result.json, dict(saved=state, count=count, cafe_id=self.public_id))
+            for path in ("/", "/cafes", "/favourites", f"/cafe/{self.public_id}"):
+                html = self.client.get(path).get_data(as_text=True)
+                self.assertIn(f'data-saved-count>{count}</span>', html)
+                if path != "/favourites" or state:
+                    self.assertIn(f'data-favourite="{self.public_id}"', html)
+        self.login(self.owner_id)
+        self.assertEqual(self.post(url, {"saved": "1"}, headers=headers).status_code, 403)
+
     def test_csrf_required_and_favourite_unique(self):
         self.login(self.student_id)
         self.assertEqual(self.client.post(f"/favourite/{self.public_id}").status_code, 400)
@@ -406,9 +423,14 @@ class BrewdarWorkflowTests(unittest.TestCase):
         self.assertEqual(home.status_code, 200)
         self.assertIn(b'name="q"', home.data)
         self.assertIn(b'Search cafes, locations and experiences', home.data)
-        self.assertLess(home.data.index(b"home-discovery-highlights"), home.data.index(b"home-cafe-section"))
-        self.assertLess(home.data.index(b"home-discovery-highlights"), home.data.index(b"home-mood-section"))
+        self.assertLess(home.data.index(b"home-search-section"), home.data.index(b"home-discovery-highlights"))
         self.assertLess(home.data.index(b"home-mood-section"), home.data.index(b"home-cafe-section"))
+        self.assertRegex(home.data, rb'class="customer-cafes">\s*<article class="cafe-card"')
+        self.assertIn(b'class="photo-wrap"', home.data)
+        self.assertIn(b"A real offer", home.data)
+        self.assertIn(b"A real event", home.data)
+        self.assertIn(b'data-favourite=', home.data)
+        self.assertLess(home.data.index(b"home-discovery-highlights"), home.data.index(b"home-mood-section"))
         explore = self.client.get("/cafes?q=Kota")
         self.assertEqual(explore.status_code, 200)
         self.assertIn(b'class="home-search-form"', explore.data)

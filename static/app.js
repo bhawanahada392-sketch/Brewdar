@@ -1,11 +1,18 @@
 document.querySelectorAll('form').forEach((form) => {
-  if (form.querySelector('input[type="file"]')) {
+  if (form.querySelector('input[type="file"]') && !form.matches('[data-student-form]')) {
     form.addEventListener('change', (event) => {
       const totalBytes = [...form.querySelectorAll('input[type="file"]')]
         .reduce((total, input) => total + [...input.files].reduce((sum, file) => sum + file.size, 0), 0);
-      if (event.target.matches('input[type="file"]') && totalBytes > 8 * 1024 * 1024) {
+      if (!event.target.matches('input[type="file"]')) return;
+      form.querySelector('[data-size-error]')?.remove();
+      if (totalBytes > 8 * 1024 * 1024) {
         event.target.value = '';
-        alert('The cafe photos must total 8 MB or less.');
+        const error = document.createElement('p');
+        error.dataset.sizeError = '';
+        error.className = 'field-feedback';
+        error.setAttribute('role', 'alert');
+        error.textContent = 'Select files totaling 8 MB or less.';
+        event.target.after(error);
       }
     });
   }

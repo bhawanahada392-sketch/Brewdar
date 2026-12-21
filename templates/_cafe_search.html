@@ -2,7 +2,7 @@
   <form class="home-search-form" action="{{url_for('cafes')}}" method="get">
     <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
     <label class="visually-hidden" for="customer-cafe-search">Search cafes, locations and experiences</label>
-    <input id="customer-cafe-search" type="search" name="q" value="{{request.args.get('q','')}}" placeholder="Search cafes" autocomplete="off">
-    <button type="submit">Search cafes <i class="fa-solid fa-arrow-right"></i></button>
+    <input id="customer-cafe-search" {% if visit_args is defined %}form="cafe-filters"{% endif %} type="search" name="q" value="{{request.args.get('q','')}}" placeholder="Search cafes" autocomplete="off">
+    <button type="submit" {% if visit_args is defined %}form="cafe-filters"{% endif %}>Search cafes <i class="fa-solid fa-arrow-right"></i></button>
   </form>
 </section>

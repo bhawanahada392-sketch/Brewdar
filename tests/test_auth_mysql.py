@@ -81,7 +81,7 @@ class AuthTests(unittest.TestCase):
 
     def login(self, key, next_path=None, pw=None, path="/login"):
         c = app.test_client()
-        page = c.get(path)
+        page = c.get("/login?view=login" if path == "/login" else path)
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"Forgot password?", page.data)
         with c.session_transaction() as state:
@@ -194,7 +194,7 @@ class AuthTests(unittest.TestCase):
             fn = app.view_functions[rule.endpoint]
             if rule.rule.startswith(("/admin", "/owner")) and rule.endpoint != "admin_login":
                 required = "admin" if rule.rule.startswith("/admin") else "owner"
-            elif rule.endpoint in {"create_booking", "bookings", "cancel_booking", "favourites", "toggle_favourite"}:
+            elif rule.endpoint in {"create_booking", "visit_review", "reschedule_booking", "bookings", "cancel_booking", "favourites", "toggle_favourite"}:
                 required = "student"
             else:
                 continue
@@ -271,7 +271,7 @@ class AuthTests(unittest.TestCase):
 
     def test_throttles_and_generic_response(self):
         c = app.test_client()
-        c.get("/login")
+        c.get("/login?view=login")
         for path in ["/login","/admin/login","/login","/admin/login","/login"]:
             self.assertEqual(self.post(c,path,email=self.names["admin"],password="incorrect").status_code,200)
         for path in ["/login","/admin/login"]:
@@ -291,7 +291,7 @@ class AuthTests(unittest.TestCase):
 
     def test_login_ip_limit_across_accounts(self):
         client = app.test_client()
-        client.get("/login")
+        client.get("/login?view=login")
         for attempt in range(30):
             email = f"login-{attempt}@example.test"
             self.assertEqual(self.post(client, "/login", email=email, password="incorrect").status_code, 200)
@@ -389,7 +389,7 @@ class AuthTests(unittest.TestCase):
                 self.assertFalse(check_password_hash(u.password_hash,self.pw))
                 self.assertEqual(LoginSession.query.filter_by(user_id=u.id).count(),0)
             check = app.test_client()
-            check.get("/login")
+            check.get("/login?view=login")
             failed = self.post(check, "/login", email=self.names[key], password=self.pw)
             self.assertEqual(failed.status_code, 200)
             self.assertEqual(check.get("/profile").status_code, 302)
@@ -421,4 +421,3 @@ if __name__ == "__main__":
                         Event, Offer, Review, MenuImport, MenuImportItem, MenuCategory, MenuItem,
                         Notification, utcnow)
     unittest.main(verbosity=2)
-

@@ -56,7 +56,7 @@ class InventoryTests(unittest.TestCase):
     def client(self, key):
         if key not in self.clients:
             c = app.test_client()
-            c.get("/login")
+            c.get("/login?view=login")
             r = self.post(c, "/login", email=self.accounts[key.split("-")[0]][1], password=self.password)
             self.assertEqual(r.status_code, 302)
             self.assertEqual(c.get(r.location).status_code, 200)
@@ -118,7 +118,8 @@ class InventoryTests(unittest.TestCase):
         event.listen(self.engine, "before_cursor_execute", synchronize)
         try:
             with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-                results = [pool.submit(self.post, c, url) for c, url in jobs]
+                results = [pool.submit(self.post, job[0], job[1], **(job[2] if len(job) > 2 else {}))
+                           for job in jobs]
                 codes = [job.result(timeout=25).status_code for job in results]
         finally:
             event.remove(self.engine, "before_cursor_execute", synchronize)
@@ -290,7 +291,264 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(self.state(a), ("cancelled", None, None, 0))
 
 
+    @property
+    def settings(self):
+        return f"/owner/cafe/{self.cid}/booking-settings"
+
+    def settings_data(self, **overrides):
+        fields = dict(version="0", operation="save", opening="10:00", closing="23:00",
+                      minutes="60", label_new="Courtyard", seats_new="4", active_new="yes")
+        fields.update(overrides)
+        return fields
+
+    def setup_table(self, **fields):
+        response = self.post(self.client("owner"), self.settings, **self.settings_data(**fields))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(b"Courtyard", self.client("owner").get(response.location).data)
+
+    def closure(self, start="14:30", end="15:30"):
+        return dict(version="1", operation="block", block_start=f"{self.day}T{start}",
+                    block_end=f"{self.day}T{end}", reason="Private")
+
+    def discover(self, at, size=2, day=None):
+        with app.app_context():
+            name = db.session.get(Cafe, self.cid).name
+        client = self.client("student")
+        res = client.get("/cafes", query_string=dict(q=name, date=day or self.day,
+                                                    time=at, party_size=size))
+        self.assertEqual(res.status_code, 200)
+        return res.data
+
+    def test_discovery_inventory_hours_boundaries_and_prefill(self):
+        self.assertIn(b"Availability not provided", self.discover("14:00"))
+        self.config(60, [3])
+        self.assertIn(b"Availability not provided", self.discover("14:00"))
+        with app.app_context():
+            cafe = db.session.get(Cafe, self.cid)
+            cafe.opening_hours = "Mon 09:00 - 20:00"
+            db.session.commit()
+        self.assertIn(b"Availability not provided", self.discover("14:00"))
+        with app.app_context():
+            cafe = db.session.get(Cafe, self.cid)
+            cafe.opening_hours = "18:00 - 02:00"
+            db.session.commit()
+        self.assertIn(b"Can request this time", self.discover("01:00"))
+        self.assertIn(b"No matching table at this time", self.discover("01:01"))
+        self.assertIn(b"No matching table at this time", self.discover("18:30", 4))
+        bid = self.request("student", "23:30")
+        self.confirm(bid)
+        self.assertIn(b"No matching table at this time", self.discover("00:29", day=self.day+timedelta(days=1)))
+        self.assertIn(b"Can request this time", self.discover("00:30", day=self.day+timedelta(days=1)))
+        detail = self.client("student").get(self.path, query_string=dict(date=self.day,time="19:25",party_size=3))
+        for val in (str(self.day), "19:25", "3"):
+            self.assertIn(f'value="{val}"'.encode(), detail.data)
+        self.assertNotIn(b"Can request this time", self.client("student").get("/cafes").data)
+        self.assertIn(b"Choose a future date", self.discover("bad-time"))
+
+    def test_native_time_format_and_locality_prefill(self):
+        from models import BookingBlock
+
+        owner = self.client("owner")
+        with app.app_context():
+            cafe = db.session.get(Cafe, self.cid)
+            cafe.locality = "Talwandi, Kota"
+            cafe.price_range = "₹350 – ₹600 //"
+            db.session.commit()
+        form = self.settings_data(opening="18:00:00", closing="02:00:00")
+        self.assertEqual(self.post(owner, self.settings, **form).status_code, 302)
+        fields = self.closure("18:30:00", "19:30:00")
+        self.assertEqual(self.post(owner, self.settings, **fields).status_code, 302)
+        with app.app_context():
+            cafe = db.session.get(Cafe, self.cid)
+            self.assertEqual((cafe.booking_from.hour, cafe.booking_until.hour), (18, 2))
+            block = BookingBlock.query.filter_by(cafe_id=self.cid).one()
+            self.assertEqual(block.starts_at.isoformat(), f"{self.day}T18:30:00")
+            name = cafe.name
+        invalid = self.post(owner, self.settings, **dict(fields, version="2",
+                            block_end=f"{self.day}T18:20"))
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn(b'aria-describedby="block_end-error"', invalid.data)
+        student = self.client("student")
+        params = dict(q=name, city="Talwandi, Kota", date=str(self.day), time="01:00:00", party_size="3")
+        page = student.get("/cafes", query_string=params)
+        self.assertIn(b"can accept a request", page.data)
+        self.assertIn(b'value="Talwandi, Kota" selected', page.data)
+        self.assertNotIn("₹350 – ₹600 //".encode(), page.data)
+        self.assertIn("₹350 – ₹600".encode(), page.data)
+        self.assertIn(b"time=01:00", page.data)
+        self.assertIn(b"Can request this time", page.data)
+        error = student.get("/cafes", query_string=dict(params, time="25:00"))
+        self.assertIn(b"Availability request error", error.data)
+        miss = student.get("/cafes", query_string=dict(params, time="01:01"))
+        self.assertIn(b"No matching table at this time", miss.data)
+        self.assertIn(b"Clear visit", miss.data)
+
+    def test_settings_permissions_validation_and_conflicts(self):
+        for key in ["other", "admin", "student"]:
+            self.assertEqual(self.post(self.client(key), self.settings, **self.settings_data()).status_code, 403)
+        owner = self.client("owner")
+        self.assertEqual(owner.post(self.settings).status_code, 400)
+        for bad in [dict(seats_new="0"), dict(opening="25:00"), dict(minutes="0"), dict(closing="10:00"),
+                    dict(active_new=""), dict(label_new="t"*61), dict(minutes="900"), dict(version="1")]:
+            self.assertEqual(self.post(owner, self.settings, **self.settings_data(**bad)).status_code, 400)
+        self.setup_table()
+        bid = self.request("student", size=4)
+        self.confirm(bid)
+        edit = dict(operation="save", version="1", minutes="60", opening="10:00", closing="23:00",
+                    seats_1="4", label_1="Courtyard", active_1="yes")
+        for fields in [self.closure(),dict(operation="request",version="1"),
+                       dict(edit,seats_1="3"),dict(edit,minutes="90"),dict(edit,closing="14:59"),
+                       dict(edit,active_1="")]:
+            r = self.post(owner, self.settings, **fields)
+            self.assertEqual(r.status_code, 409)
+            self.assertIn(f"#{bid}".encode(),r.data)
+            self.assertEqual(self.state(bid), ("confirmed",1,60,60))
+        self.assertEqual(self.post(owner,self.settings,**self.closure("15:00","15:59")).status_code,302)
+        self.assertIn(b"No matching table",self.discover("15:50"))
+        self.assertEqual(self.post(self.client("student"),self.path+"/booking",
+                                   date=str(self.day),time="15:30",party_size=2).status_code,200)
+        self.assertEqual(self.post(owner,self.settings,**dict(edit,version="2",label_1="Window")).status_code,302)
+
+    def test_closure_vs_confirm_serialized(self):
+        from models import BookingBlock
+        self.setup_table()
+        bid = self.request("student")
+        codes = self.race((self.client("owner"), self.settings, self.closure()),
+                          (self.client("owner-2"), f"/owner/booking/{bid}/confirm"))
+        with app.app_context():
+            blocked = BookingBlock.query.filter_by(cafe_id=self.cid).count()
+        if blocked:
+            self.assertEqual(codes,[302,302])
+            self.assertEqual(self.state(bid), ("pending",None,None,0))
+        else:
+            self.assertEqual(codes,[302,409])
+            self.assertEqual(self.state(bid), ("confirmed",1,60,60))
+
+    def test_active_tables_and_request_mode(self):
+        from models import BookingBlock
+        self.setup_table()
+        owner = self.client("owner")
+        edit = self.settings_data(version="1", label_1="Window", seats_1="8", label_new="Garden",seats_new="2")
+        self.assertEqual(self.post(owner,self.settings,**edit).status_code,302)
+        self.assertIn(b"No matching table",self.discover("15:00",3))
+        self.assertEqual(self.post(owner,self.settings,**dict(self.closure(),version="2")).status_code,302)
+        with app.app_context():
+            block = BookingBlock.query.filter_by(cafe_id=self.cid).one().id
+        self.assertEqual(self.post(owner,self.settings,operation="unblock",block_id=block,version="3").status_code,302)
+        self.assertIn(b"Can request",self.discover("15:00",2))
+        self.assertEqual(self.post(owner,self.settings,operation="request",version="4").status_code,302)
+        self.assertIn(b"Availability not provided",self.discover("15:00"))
+        self.assertIn(b"Request only",self.confirm(self.request("student")))
+
+    def test_reschedule_conflict_atomic_swap_and_reminder_idempotency(self):
+        self.setup_table()
+        original = self.request("student")
+        other = self.request("friend", "16:00")
+        self.confirm(original)
+        self.confirm(other)
+        student,owner = self.client("student"),self.client("owner")
+        path = f"/booking/{original}/reschedule"
+        approve = f"/owner/booking/{original}/approve-time"
+        move = dict(date=str(self.day), time="16:00")
+        expected = str(self.day)+"T16:00:00"
+        for key in ["friend","admin","owner"]:
+            self.assertEqual(self.post(self.client(key),path,**move).status_code,403)
+        self.assertEqual(self.post(student,path,**move).status_code,302)
+        self.assertEqual(self.post(student,path,**move).status_code,409)
+        self.assertEqual(self.post(self.client("other"),approve,expected=expected).status_code,403)
+        self.assertEqual(self.post(owner,approve,expected=expected).status_code,302)
+        with app.app_context():
+            booking = db.session.get(Booking, original)
+            old = booking.starts_at
+            self.assertEqual(old.hour,14)
+            self.assertEqual(booking.requested_start.hour,16)
+            self.assertEqual(BookingMinute.query.filter_by(booking_id=original,starts_at=old).count(),1)
+        def reminders(count):
+            with patch.object(inventory,"now",return_value=old-timedelta(hours=1)):
+                for _ in range(2):
+                    r = app.test_cli_runner().invoke(args=["booking-reminders"])
+                    self.assertEqual(r.exit_code,0,r.exception)
+            with app.app_context():
+                self.assertEqual(Notification.query.filter_by(reminder_booking_id=original).count(),count)
+        reminders(1)
+        self.post(self.client("friend"),f"/booking/{other}/cancel")
+        with patch.object(inventory,"clear_reminder",side_effect=RuntimeError("rollback")):
+            with self.assertRaises(RuntimeError):
+                self.post(owner,approve,expected=expected)
+        with app.app_context():
+            self.assertEqual(db.session.get(Booking,original).starts_at,old)
+            self.assertEqual(BookingMinute.query.filter_by(booking_id=original,starts_at=old).count(),1)
+        self.assertEqual(self.post(owner,approve,expected=expected).status_code,302)
+        with app.app_context():
+            self.assertEqual(db.session.get(Booking,original).starts_at.hour,16)
+            self.assertFalse(Notification.query.filter_by(reminder_booking_id=original).first())
+            self.assertEqual(BookingMinute.query.filter_by(booking_id=original).count(),60)
+        reminders(1)
+        self.assertIn(b"Can request",self.discover("14:00"))
+        self.post(student,f"/booking/{original}/cancel")
+        reminders(0)
+        self.assertIn(b"Can request",self.discover("16:00"))
+
+    def test_declined_move_and_protected_hours(self):
+        self.setup_table()
+        bid = self.request("student")
+        self.confirm(bid)
+        student, owner = self.client("student"), self.client("owner")
+        self.post(student, f"/booking/{bid}/reschedule", date=str(self.day), time="15:30")
+        decision = f"/owner/booking/{bid}/decline-time"
+        self.assertEqual(self.post(owner, decision, expected="wrong").status_code,409)
+        self.assertEqual(self.post(owner, decision, expected=f"{self.day}T15:30:00").status_code,302)
+        with app.app_context():
+            row = db.session.get(Booking, bid)
+            self.assertIsNone(row.requested_start)
+            self.assertEqual(row.starts_at.hour,14)
+        self.assertEqual(self.state(bid), ("confirmed",1,60,60))
+        admin = self.client("admin")
+        url = f"/admin/cafe/{self.cid}/edit"
+        admin.get(url)
+        with admin.session_transaction() as session:
+            token = session["cafe_form_csrf"]
+        r = self.post(admin,url,cafe_form_csrf=token,opening_hours="10:00 - 14:30")
+        self.assertEqual(r.status_code,400)
+        self.assertIn(b"confirmed visits",r.data)
+
+    def test_verified_visit_and_expiry(self):
+        from models import Review, Offer, Event
+        self.setup_table()
+        bid = self.request("student")
+        student = self.client("student")
+        url = f"/booking/{bid}/review"
+        fields = dict(rating="5", body="Synthetic visit note")
+        self.assertEqual(self.post(student,url,**fields).status_code,403)
+        self.confirm(bid)
+        self.assertEqual(self.post(student,url,**fields).status_code,403)
+        owner = self.client("owner")
+        future = inventory.datetime.combine(self.day,inventory.datetime.min.time()) + timedelta(hours=16)
+        with patch.object(inventory,"now",return_value=future):
+            self.assertEqual(self.post(owner,f"/owner/booking/{bid}/complete").status_code,302)
+            for bad in ["friend","owner","admin"]:
+                self.assertEqual(self.post(self.client(bad),url,**fields).status_code,403)
+            self.assertEqual(self.post(student,url,**fields).status_code,302)
+            self.assertEqual(self.post(student,url,**fields).status_code,302)
+            self.assertNotIn(b"Synthetic visit note",student.get(self.path).data)
+            with app.app_context():
+                rid = Review.query.filter_by(booking_id=bid).one().id
+                yesterday = self.day - timedelta(days=1)
+                db.session.add_all([Offer(cafe_id=self.cid,title="Expired coffee",valid_until=yesterday),
+                                    Event(cafe_id=self.cid,title="Expired jazz",event_date=yesterday),
+                                    Review(cafe_id=self.cid,user_id=self.accounts["student"][0],rating=3,
+                                           body="Earlier review",status="approved")])
+                db.session.commit()
+            self.assertEqual(self.post(self.client("admin"),f"/admin/moderate/review/{rid}/approve").status_code,302)
+            html = student.get(self.path).data
+            for label in [b"Verified visit", b"Synthetic visit note", b"Community review", b"Earlier review"]:
+                self.assertIn(label,html)
+            for path in ["/",self.path,"/offers","/events"]:
+                data = student.get(path).data
+                self.assertNotIn(b"Expired coffee",data)
+                self.assertNotIn(b"Expired jazz",data)
+
+
 if __name__ == "__main__":
     prepare()
     unittest.main(verbosity=2)
-

@@ -1,5 +1,6 @@
-{% extends 'base.html' %}{% block title %}Log in{% endblock %}{% block content %}
-<section class="auth-split" data-spotlight-root>
+{% extends 'base.html' %}{% block title %}{{ 'Get Started' if request.method == 'GET' and request.args.get('view') != 'login' else 'Log in' }}{% endblock %}{% block content %}
+{% set entry_screen = request.endpoint == 'login' or student_entry|default(false) %}
+<section class="auth-split" {% if entry_screen %}data-student-entry{% else %}data-spotlight-root{% endif %}>
   <div class="auth-visual spotlight-surface" aria-hidden="true"></div>
   <div class="spotlight-veil" aria-hidden="true"></div>
   <div class="auth-visual-copy">
@@ -8,19 +9,35 @@
     <h1>Good coffee.<br>Your kind of place.</h1><p>Find the Kota cafe that fits the day you’re having.</p>
     <div class="auth-location"><i class="fa-solid fa-location-dot"></i> KOTA, RAJASTHAN</div>
   </div>
-  <div class="auth-panel"><div class="auth-form">
+  <div class="auth-panel"><div class="auth-form"{% if entry_screen %} data-entry-panel{% endif %}>
+    {% include '_feedback.html' %}
     {% block auth_panel %}
-    <span class="eyebrow">WELCOME BACK</span><h1>Log in to Brewdar</h1><p class="muted">Pick up where your next cafe plan left off.</p>
-    <form method="post">{{csrf_field()}}
+    {% if request.method == 'GET' and request.args.get('view') != 'login' %}
+      <form class="student-start" method="get" action="{{ url_for('register') }}" data-entry-start>
+        <input type="hidden" name="entry" value="student">
+        {% if request.args.get('next') %}<input type="hidden" name="next" value="{{ request.args.get('next') }}">{% endif %}
+        <h1 tabindex="-1">
+          <button type="submit">Get Started <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
+        </h1>
+        <p class="auth-bottom-link">Already have an account? <a href="{{url_for('login', view='login', next=request.args.get('next'))}}" data-entry-link>Log in</a></p>
+        <p class="auth-bottom-link"><a href="{{ url_for('forgot_password') }}">Forgot password?</a></p>
+      </form>
+      <div class="auth-divider"><span>CAFE OWNER?</span></div>
+      {% include '_auth_partner_link.html' %}
+    {% else %}
+    <span class="eyebrow">WELCOME BACK</span><h1 tabindex="-1">Log in to Brewdar</h1><p class="muted">Pick up where your next cafe plan left off.</p>
+    <form method="post" class="student-login-form" action="{{url_for('login', view='login', next=request.args.get('next'))}}">{{csrf_field()}}
       <label for="email">Email address</label><div class="auth-input-wrap"><i class="fa-regular fa-envelope"></i><input class="form-control" id="email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required></div>
       <label for="password">Password</label><div class="password-wrap auth-input-wrap"><i class="fa-solid fa-lock"></i><input class="form-control" id="password" name="password" type="password" autocomplete="current-password" placeholder="Your password" required><button class="password-toggle" type="button" data-toggle-password="password" aria-label="Show password"><i class="fa-regular fa-eye"></i></button></div>
       <button class="btn btn-coffee w-100 auth-submit" type="submit">Log in <i class="fa-solid fa-arrow-right ms-2"></i></button>
     </form>
     <p class="auth-bottom-link"><a href="{{ url_for('forgot_password') }}">Forgot password?</a></p>
     <div class="auth-divider"><span>New to Brewdar?</span></div>
-    <a class="auth-partner-link" href="{{url_for('register',role='owner')}}"><i class="fa-solid fa-handshake-angle" aria-hidden="true"></i><span><b>Partner with Brewdar</b><small>Register your cafe and grow your business.</small></span><i class="fa-solid fa-arrow-right ms-auto" aria-hidden="true"></i></a>
-    <p class="auth-bottom-link">Looking for a cafe account? <a href="{{url_for('register')}}">Create an account</a></p>
+    {% include '_auth_partner_link.html' %}
+    <p class="auth-bottom-link">Looking for a cafe account? <a href="{{url_for('register', entry='student', next=request.args.get('next'))}}" data-entry-link>Create an account</a></p>
+    {% endif %}
     {% endblock %}
   </div></div>
 </section>
+{% if entry_screen %}<script defer src="{{url_for('static', filename='student-entry.js')}}"></script>{% endif %}
 {% endblock %}

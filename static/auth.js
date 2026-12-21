@@ -1,12 +1,12 @@
-document.querySelectorAll('[data-toggle-password]').forEach((button) => {
-  button.addEventListener('click', () => {
-    const input = document.getElementById(button.dataset.togglePassword);
-    if (!input) return;
-    const visible = input.type === 'password';
-    input.type = visible ? 'text' : 'password';
-    button.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
-    button.innerHTML = `<i class="fa-regular fa-eye${visible ? '-slash' : ''}"></i>`;
-  });
+document.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-toggle-password]');
+  if (!button) return;
+  const input = document.getElementById(button.dataset.togglePassword);
+  if (!input) return;
+  const visible = input.type === 'password';
+  input.type = visible ? 'text' : 'password';
+  button.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
+  button.innerHTML = `<i class="fa-regular fa-eye${visible ? '-slash' : ''}"></i>`;
 });
 
 // Vanilla JS spotlight shared by the full login background and café hero images.

@@ -19,6 +19,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from student_profiles import required_step
 from models import AuthLimit, Cafe, LoginSession, MenuImport, User, db, utcnow
 
 ROLES = {"student", "owner", "admin"}
@@ -96,7 +97,7 @@ DESTINATIONS = {
               "admin_cafe_form"},
 }
 OWNER_SECTIONS = {"cafes", "information", "menu", "photos", "offers", "events",
-                  "bookings", "reviews", "analytics"}
+                  "bookings", "booking-settings", "reviews", "analytics"}
 
 
 def safe_next(value):
@@ -211,8 +212,12 @@ def authenticate(admin_only=False):
                 AuthLimit.bucket == ip, AuthLimit.attempts > 0).values(attempts=AuthLimit.attempts - 1))
             db.session.execute(db.delete(AuthLimit).where(AuthLimit.bucket == account))
             start_session(user)
+            step = required_step(user)
+            if step:
+                return redirect(url_for("student_onboarding", step=step))
             flash(f"Welcome back, {user.username}.", "success")
-            return redirect(safe_next(request.args.get("next")) or landing(user))
+            destination = safe_next(request.args.get("next"))
+            return redirect(destination or landing(user))
     flash("Email or password wasn’t recognized.", "danger")
     return render_template(template)
 
@@ -330,4 +335,3 @@ def configure_auth(app, production):
         app.extensions["mail_outbox"] = deque(maxlen=100)
     app.add_url_rule("/forgot-password", view_func=forgot_password, methods=["GET", "POST"])
     app.add_url_rule("/reset-password", view_func=reset_password, methods=["GET", "POST"])
-

@@ -67,6 +67,17 @@ class DashboardTests(unittest.TestCase):
                            confirm_password=self.pw, role=role)
         self.assertEqual(result.status_code, 302)
         self.assertEqual(client.get(result.location).status_code, 200)
+        if role == "student":
+            result = self.post(client, "/login", email=email, password=self.pw)
+            for step, answer in enumerate([
+                    dict(gender="Prefer not to say"), dict(age_group="Prefer not to say"),
+                    dict(budget_min="0", budget_max="149"),
+                    dict(category=["Coffee", "Bakery"], vibe="Sweet treats")], 1):
+                self.assertEqual(result.location, f"/profile/onboarding/{step}")
+                client.get(result.location)
+                result = self.post(client, result.location, action="next", **answer)
+            self.assertEqual(result.location, "/profile/onboarding/5")
+            self.assertEqual(self.post(client, result.location, action="skip").location, "/")
         with client.session_transaction() as state:
             return client, state["user_id"]
 
@@ -76,7 +87,7 @@ class DashboardTests(unittest.TestCase):
             result = app.test_cli_runner().invoke(args=["create-admin","--email",email,"--name","Reviewer"])
         self.assertEqual(result.exit_code, 0)
         admin = app.test_client()
-        admin.get("/login")
+        admin.get("/login?view=login")
         login = self.post(admin, "/login", email=email, password=self.pw)
         self.assertEqual(login.location, "/admin")
         return admin

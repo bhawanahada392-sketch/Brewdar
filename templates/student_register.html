@@ -1,0 +1,12 @@
+{% extends 'login.html' %}
+{% block title %}Create your account{% endblock %}
+{% block auth_panel %}
+    {% set owner_signup = false %}
+    <span class="eyebrow">A BETTER KIND OF COFFEE RUN</span>
+    <h1 tabindex="-1">Create an account</h1>
+    <p class="muted">Create an account and find places worth coming back to.</p>
+    {% include '_auth_register_form.html' %}
+    <div class="auth-divider"><span>CAFE OWNER?</span></div>
+    {% include '_auth_partner_link.html' %}
+    <p class="auth-bottom-link">Already have an account? <a href="{{url_for('login', view='login', next=request.args.get('next'))}}" data-entry-link>Log in</a></p>
+{% endblock %}

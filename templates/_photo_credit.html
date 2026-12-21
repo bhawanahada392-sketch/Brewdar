@@ -1,0 +1,16 @@
+{% set photo = cafe.approved_photos[0] %}
+{% set credit = photo.attribution or photo.creator %}
+{% if credit or photo.licence_name or photo.source_url %}
+  <p class="photo-credit">
+    {% if credit %}{{ credit }}{% endif %}
+    {% if photo.licence_name %}
+      {% if credit %} · {% endif %}
+      {% if photo.licence_url %}<a href="{{ photo.licence_url }}" target="_blank" rel="noopener noreferrer">{{ photo.licence_name }}</a>
+      {% else %}{{ photo.licence_name }}{% endif %}
+    {% endif %}
+    {% if photo.source_url %}
+      {% if credit or photo.licence_name %} · {% endif %}
+      <a href="{{ photo.source_url }}" target="_blank" rel="noopener noreferrer">Image source</a>
+    {% endif %}
+  </p>
+{% endif %}

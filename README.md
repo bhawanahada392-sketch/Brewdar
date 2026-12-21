@@ -2,6 +2,8 @@
 
 **Find Your Vibe. Discover Your Café.** Brewdar is a Flask café discovery, directory, and owner claiming platform for Kota, Rajasthan. Café entries share the existing `cafe` table whether they are unclaimed or owner verified. Public discovery only displays active, admin-approved records. Missing information stays blank in the database and uses a clear fallback in the UI.
 
+New to Brewdar? Follow the [Windows setup guide](SETUP.md) to go from the downloaded source to your first local login.
+
 ## Requirements
 
 - Windows 10/11, Python 3.11–3.13 recommended, and MySQL Server 8.0+
@@ -87,7 +89,7 @@ The script reads SQLite in read-only mode, copies matching tables/columns, refus
 - Customer navigation: Home, Explore Cafés, Offers, Events, Bookings, Favorites, and Compare. `/discover` and `/recommendations` are compatibility redirects into the single Explore directory. Completed café bookings remain in Bookings; there is no separate Visits page.
 - Public directory: `/cafes`, `/cafe/<id>`, database-backed search/filter/sort, comparison, favourites, and weighted recommendations from known café attributes.
 - Owner onboarding: owner registration opens `/owner/onboarding`, where an owner searches existing unclaimed cafés or submits a new listing for review. Existing café claims require a written verification explanation and admin review; optional proof documents stay private in `instance/private_claim_evidence/` and are downloadable only by admins. Brewdar does not claim to perform OTP or phone verification.
-- Owner workspace: Overview, My Cafés, Café Information, Menu Management, Photos & Gallery, Offers, Events, Bookings, Reviews, Analytics, and Account Settings are separated into role-protected pages. Only approved, claimed, verified cafés can be managed. Multiple cafés can be selected in the workspace.
+- Owner workspace: Overview, My Cafés, Café Information, Menu Management, Photos & Gallery, Offers, Events, Bookings, Booking Settings, Reviews, Analytics, and Account Settings are separated into role-protected pages. Only approved, claimed, verified cafés can be managed. Multiple cafés can be selected in the workspace.
 - Claim review: admins can mark claims under review, request more information, approve, or reject. Owners can submit follow-up information; none of these pending states grants editing access.
 - Student accounts: password hashing, favourites, café booking requests, reviews queued for moderation, profile, and notifications.
 - Admin account: café CRUD and activate/deactivate, staged claim review, account management, verified CSV import, review/offer/event moderation, contact inbox, and activity log.
@@ -111,9 +113,11 @@ For integration tests use only a disposable, private MySQL instance. Set the pro
 .\.venv\Scripts\python.exe -m tests.test_booking_mysql
 ```
 
+The booking suite checks simultaneous requests for the last table, closures racing confirmation, overnight and adjacent visits, capacity, role and cafe boundaries, discovery results, rescheduling, reminders, cancellation, expired promotions and verified reviews. The initialization suite checks fresh installs and upgrades including existing table allocations. The separate catalogue test below also requires the source CSVs and dry-run report.
+
 ## Current limitations
 
-- **Request a table** accepts pending requests. Confirmation requires configured tables and a duration for the specific cafe. There is no live availability feed or automatic confirmation. See **Request a table** below.
+- **Request a table** accepts pending requests. Confirmation requires configured tables and a duration for the specific cafe. Discovery checks Brewdar inventory at search time. Walk-ins and reservations made outside Brewdar are unknown. Owners must confirm each visit. See **Request a table** below.
 - Development email stays in a process-local outbox and disappears on restart. Public pages use external CDNs for some fonts, icons and scripts.
 - Menu OCR accepts JPG, PNG or PDF up to 8 MB and 10 PDF pages. Tesseract must be installed for recognition. Owners review drafts and prices before publication.
 - Browser layout checks do not establish physical-device or cross-browser support. Check the collapsed menu with Tab, Enter and Escape, and scroll sign-in at short heights on both sides of 900 CSS px.
@@ -144,16 +148,56 @@ The configured OSM footprint is an approximate scope for review. Outside pins ar
 
 ## Request a table
 
-Apply migration `0014_booking_inventory` with `.\.venv\Scripts\python.exe -m flask --app app db upgrade`. No café gets default capacity or duration. A trusted operator can enter the verified inventory using the Flask CLI. Repeat `--seats` once per bookable table. The order assigns table numbers starting at 1. These commands replace the whole configuration for the selected café.
+For an existing local checkout, stop Flask, confirm the private MySQL target, back it up and run `.\.venv\Scripts\python.exe -m flask --app app db upgrade` before starting the updated app. Fresh setup includes `0015_dining`. This revision keeps the existing inventory, visits and reviews. It adds optional daily hours, table labels and active flags, closures, pending time changes, reminder references and verified visit references. It creates no capacity or opening times for existing cafes.
+
+### Set up a cafe as its verified owner
+
+1. Open **Booking settings** in the owner dashboard at `/owner/booking-settings` and select your approved cafe. Keep **Request only** until you know its capacity. Owners can decline requests in this mode. Confirmation requires configured inventory.
+2. Enter the visit duration in whole minutes and a daily bookable window in Kota time (`Asia/Kolkata`, IST). Enter different start and end times. An earlier closing time means the next day. The duration must fit the window. The database supports 1–1440 minutes. This daily form cannot express 24-hour opening, split shifts or different schedules by weekday.
+3. Enter a positive seat count for each table. Choose a distinct label or keep the table number. Save once per additional table. Uncheck **Active** to take a table out of use. **Switch to request only** keeps the owner’s table list and disables confirmations.
+4. Use **Closures** to block all tables for a one-off interval. For a full day, use midnight to midnight on consecutive dates. You can remove a closure later. If another tab changed settings, reload and review them first.
+5. A conflicting change lists the affected confirmed bookings. Keep the settings, agree a new time with the guest, let the guest cancel, or wait for the visit to end. Resolve older confirmations with unknown durations explicitly. The app never cancels a guest to make a setting fit.
+
+### Discovery and reservations
+
+Open `/cafes` to browse normally or enter a future date, time in IST and party size of 1–20 together. The cafe page carries these into **Request a table**. The cost for two is separate from a per-person budget. Check the cafe page for the menu, location, approved offers and upcoming events. A table request does not reserve event admission.
+
+- **Can request this time** means an active table fits the entire visit at the time of the search. Confirmation rechecks the inventory.
+- **No matching table at this time** means the visit conflicts with the hours, closures, occupancy or seating limits.
+- **Availability not provided** means inventory or reliable hours are missing, or an older confirmation needs resolution. Brewdar checks a configured booking window and any simple published daily hours it can read. Ask the cafe about exceptions.
+
+A pending request holds no inventory. Each confirmation uses one smallest suitable free table for one party. Visits can touch at their endpoints. Tables cannot be split or joined. The owner can confirm or decline under `/owner/bookings`. Settings and decisions lock the same MySQL cafe row. A unique table-minute key prevents double allocation. Allocation and the status update commit together.
+
+Students can cancel their own future pending or confirmed visits in `/bookings`. For an eligible confirmation, open **Request a different time**. One proposal can be pending at a time. **Upcoming** in the owner workspace shows both times. Approval swaps the reservation in one transaction. A conflict keeps the original reservation and leaves the proposal pending. Declining the proposal keeps the original reservation. Cancelling the visit releases the table and clears any proposal.
+
+Owners can mark visits completed after the end. For an active approved cafe, the student who completed the visit can select **Review this visit** under past bookings once per booking. Admins review the submission at `/admin/moderation`. Only approved booking-linked reviews show the verified visit label. Community and legacy reviews remain separate.
+
+### In-app reminders
+
+Check `/notifications` for booking decisions and time changes. To issue reminders locally, run the following from the repository root with the same development settings as Flask.
+
+```powershell
+.\.venv\Scripts\python.exe -m flask --app app booking-reminders
+```
+
+Run manually or use Windows Task Scheduler with the repository as the working directory, for example every 15 minutes. Flask does not start a scheduler. The command handles future confirmed visits within 24 hours at active approved cafes. Repeated runs skip existing reminders. Moving, cancelling or completing a visit removes its obsolete reminder. The next run can remind the guest about the approved new time. Delivery stays in the app.
+
+### Try the flow on disposable local data
+
+1. Create synthetic owner and student accounts plus a local CLI admin. Have the owner submit **Copper Bean Pilot Cafe** and the admin approve it. Use separate sessions for the three roles.
+2. In the synthetic cafe only, configure one active **Courtyard** table with four seats, 60-minute visits and a 10:00–22:00 window.
+3. Search as the student for three guests at 15:00 on a future day. Open the result and submit the prefilled request. Confirm as the owner and check the student's notification.
+4. Try a 15:15–16:30 closure for that same day. The app should identify the conflicting visit. Request 15:30 as the student, approve the change as the owner and verify the updated booking. Cancel as the student and check the table is available to request again.
+5. For a separate completed visit, submit a review, approve it as the admin and check its label on the public cafe page. The automated booking suite uses a disposable completed visit to avoid waiting for a real visit.
+
+### Operator commands
+
+For a full inventory replacement only, a trusted local operator can use the earlier CLI. Repeat `--seats` once per table. The CLI replaces the table list and clears the owner booking window. Its `--request-only` option removes the tables. Closures remain. Active or unresolved legacy confirmations block replacement. Prefer the owner form for routine edits.
 
 ```text
 .\.venv\Scripts\python.exe -m flask --app app configure-booking --cafe-id <id> --minutes <duration> --seats <first-table-size> --seats <second-table-size>
 .\.venv\Scripts\python.exe -m flask --app app configure-booking --cafe-id <id> --request-only
 ```
-
-Students request a start time in Kota local time (IST) and a party of 1–20. Pending requests never reserve seats. Without explicit tables and a duration, an owner can decline requests but cannot confirm them. Each confirmation uses one smallest available table large enough for the entire party. A café uses one fixed duration of 1–1440 whole minutes. Start is inclusive and end is exclusive. Visits may touch at their endpoints. No splitting or sharing a table, walk-in integration, per-day schedules or live availability. A simple listed hours range is checked when readable. Owners must verify exceptions.
-
-Each change locks the café and then the request in MySQL. Confirmation, the unique table-minute rows and the notification commit together. The student who made the request can cancel before the start. Marking a visit completed requires its end time to have passed. Changing inventory requires all confirmed visits to end. Earlier confirmations with no known duration must be cancelled before the start or explicitly marked completed by the owner after the visit. The migration never guesses their duration.
 
 ## Project layout
 
@@ -167,7 +211,8 @@ menu_ocr.py                    OCR extraction and conservative menu parsing
 scripts/migrate_sqlite_to_mysql.py
 scripts/import_overture_csv.py
 scripts/uci_recommender.py
-booking_inventory.py           Table allocation and inventory configuration
+booking_inventory.py           Availability, table allocation and reminder commands
+booking_settings.py            Owner settings, closure validation and conflict checks
 migrations/alembic/            Flask-Migrate/Alembic revisions
 migrations/public_directory.py legacy schema compatibility migration
 templates/                     Bootstrap/Jinja pages
